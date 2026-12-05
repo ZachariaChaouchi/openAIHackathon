@@ -166,6 +166,16 @@ public class PlateNotes {
             Properties cached=read(cache);
             String html=cached.getProperty("html","");
             if(!html.isEmpty()&&dishes.isEmpty()){dishes=parse(html);updated=cached.getProperty("time","");}
+            if(dishes.isEmpty()){
+                try(var snapshot=PlateNotes.class.getResourceAsStream("/"+today+".properties")){
+                    if(snapshot!=null){
+                        var bundled=new Properties();
+                        bundled.load(snapshot);
+                        dishes=parse(bundled.getProperty("html",""));
+                        updated=bundled.getProperty("time","");
+                    }
+                }
+            }
             String page=get(menuUrl(LocalDate.parse(today)));
             var fresh=parse(page);
             if(fresh.isEmpty())throw new IOException("No dishes found");
