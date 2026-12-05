@@ -213,8 +213,8 @@ public class PlateNotes {
         return map;
     }
     static String enc(String s){return URLEncoder.encode(s,StandardCharsets.UTF_8);}
-    static final List<String> pages=List.of("/menu","/updates","/recipes");
-    static final List<String> labels=List.of("Full menu","Updates","Create recipes with AI");
+    static final List<String> pages=List.of("/menu","/ingredients","/updates","/recipes");
+    static final List<String> labels=List.of("Full menu","Ingredients","Updates","Create recipes with AI");
     static final Map<String,String> halls=Map.of("19","Yahentamitsi","16","South Campus","51","251 North");
     static StringBuilder navigation(String page,String hall){
         var body=new StringBuilder("<header><div class=mast><a href=/>Hungry Terps<span class=dot>.</span></a><span>COLLEGE PARK, MD</span></div></header><main>");
@@ -274,6 +274,10 @@ public class PlateNotes {
             showChanges(body);
             respond(x,200,layout+body+"</main>");return;
         }
+        if(page.equals("/ingredients")){
+            showIngredients(body);
+            respond(x,200,layout+body+"</main>");return;
+        }
         Dish chosen=null;
         for(Dish d:dishes)if(key(d).equals(selected))chosen=d;
         if(chosen==null){
@@ -295,27 +299,7 @@ public class PlateNotes {
                 .filter(d->meal.equals("All meals")||meal.equals(d.meal))
                 .filter(d->type.equals("All items")||type.equals(dishType(d)))
                 .toList();
-            var menuStations=new LinkedHashMap<String,List<Dish>>();
-            for(Dish d:visibleDishes){
-                String station=d.station.equals("Good Food GF Sides")
-                    ? "Good Food Gluten Free" : d.station.replaceFirst(" Sides$", "");
-                menuStations.computeIfAbsent(station,k->new ArrayList<>()).add(d);
-            }
-            for(var station:menuStations.entrySet()){
-                body.append("<details class=menu-station><summary>").append(esc(station.getKey())).append("</summary>");
-                var stationMeals=new LinkedHashMap<String,List<Dish>>();
-                for(Dish d:station.getValue()) stationMeals.computeIfAbsent(d.meal,k->new ArrayList<>()).add(d);
-                for(var stationMeal:stationMeals.entrySet()){
-                    body.append("<div class=station-meal><h3>").append(esc(stationMeal.getKey())).append("</h3>");
-                    for(Dish d:stationMeal.getValue()){
-                        var scores=new IntSummaryStatistics();
-                        for(String k:reviews.stringPropertyNames())if(k.split("\\|",-1)[3].equals(d.id))scores.accept(reviews.getProperty(k).charAt(0)-'0');
-                        body.append("<a class=row href='/menu?dish=").append(enc(key(d))).append("'><b>").append(esc(d.name)).append("</b><span>").append(scores.getCount()==0?"Rate dish":String.format(Locale.US,"★ %.1f (%d)",scores.getAverage(),scores.getCount())).append(" ›</span></a>");
-                    }
-                    body.append("</div>");
-                }
-                body.append("</details>");
-            }
+            renderMenuStations(body,visibleDishes);
             if(visibleDishes.isEmpty()) body.append("<p>No items match these filters.</p>");
         }else{
             String prefix=key(chosen)+"|",mine=reviews.getProperty(prefix+user,"");
@@ -331,6 +315,60 @@ public class PlateNotes {
         }
         body.append("</main>");
         respond(x,200,layout+body);
+    }
+    static void renderMenuStations(StringBuilder body,List<Dish> visibleDishes){
+        var menuStations=new LinkedHashMap<String,List<Dish>>();
+        for(Dish d:visibleDishes){
+            String station=d.station.equals("Good Food GF Sides")
+                ? "Good Food Gluten Free" : d.station.replaceFirst(" Sides$", "");
+            menuStations.computeIfAbsent(station,k->new ArrayList<>()).add(d);
+        }
+        for(var station:menuStations.entrySet()){
+            body.append("<details class=menu-station><summary>").append(esc(station.getKey())).append("</summary>");
+            var stationMeals=new LinkedHashMap<String,List<Dish>>();
+            for(Dish d:station.getValue()) stationMeals.computeIfAbsent(d.meal,k->new ArrayList<>()).add(d);
+            for(var stationMeal:stationMeals.entrySet()){
+                body.append("<div class=station-meal><h3>").append(esc(stationMeal.getKey())).append("</h3>");
+                for(Dish d:stationMeal.getValue()){
+                    var scores=new IntSummaryStatistics();
+                    for(String k:reviews.stringPropertyNames())if(k.split("\\|",-1)[3].equals(d.id))scores.accept(reviews.getProperty(k).charAt(0)-'0');
+                    body.append("<a class=row href='/menu?dish=").append(enc(key(d))).append("'><b>").append(esc(d.name)).append("</b><span>").append(scores.getCount()==0?"Rate dish":String.format(Locale.US,"★ %.1f (%d)",scores.getAverage(),scores.getCount())).append(" ›</span></a>");
+                }
+                body.append("</div>");
+            }
+            body.append("</details>");
+        }
+    }
+    static final Map<String,String> pantryStaples=Map.ofEntries(
+        Map.entry("Hot sauces","(?:.*\\b)?hot sauces?"),
+        Map.entry("Cinnamon","(?:ground )?cinnamon"),
+        Map.entry("Honey","(?:pure |clover |wildflower )?honey"),
+        Map.entry("Peanut butter","(?:creamy |crunchy )?peanut butter(?: packets?)?"),
+        Map.entry("Jelly or jam","(?:grape |strawberry |raspberry |mixed fruit )?(?:jelly|jam)(?: packets?)?"),
+        Map.entry("Cereal","cereal(?: .+)?"),
+        Map.entry("White bread","(?:pullman )?white bread(?: sliced)?"),
+        Map.entry("Wheat or grain bread","(?:pullman )?(?:whole wheat|whole grain|multigrain|wheat) bread(?: sliced)?")
+    );
+    static boolean isIngredient(Dish dish){
+        if(dishType(dish).equals("Sides & ingredients")) return true;
+        String name=dish.name.toLowerCase(Locale.ROOT);
+        return pantryStaples.values().stream().anyMatch(name::matches);
+    }
+    static void showIngredients(StringBuilder body){
+        body.append("<h1>Ingredients</h1><p>Yahentamitsi · ").append(date).append("</p>");
+        if(!warning.isBlank())body.append("<aside>").append(esc(warning)).append("</aside>");
+        var ingredients=dishes.stream().filter(PlateNotes::isIngredient).toList();
+        if(ingredients.isEmpty()) body.append("<p>No ingredients are listed for this menu.</p>");
+        renderMenuStations(body,ingredients);
+        var unlisted=pantryStaples.entrySet().stream()
+            .filter(staple->ingredients.stream().noneMatch(d->d.name.toLowerCase(Locale.ROOT).matches(staple.getValue())))
+            .map(Map.Entry::getKey).sorted().toList();
+        if(!unlisted.isEmpty()){
+            body.append("<details class=menu-station><summary>Pantry staples to check</summary>")
+                .append("<p class=pantry-note>These staples are unconfirmed for this menu. Ask at the dining hall about availability.</p>");
+            for(String staple:unlisted)body.append("<div class=dish>").append(esc(staple)).append("</div>");
+            body.append("</details>");
+        }
     }
     static String layout,recipePage;
     static void respond(HttpExchange x,int status,String html)throws IOException{
