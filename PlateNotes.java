@@ -89,22 +89,20 @@ public class PlateNotes {
         result.keySet().removeAll(recipes(right).keySet());
         return List.copyOf(result.values());
     }
-    static void loadPrevious(LocalDate day){
+    static List<Dish> historicalMenu(LocalDate day){
         Path cache=data.resolve(day+".properties");
         try{
-            String html=read(cache).getProperty("html","");
-            previous=parse(html);
-            if(previous.isEmpty()){
-                html=get(menuUrl(day));
-                previous=parse(html);
-                if(!previous.isEmpty()){
-                    var saved=new Properties();
-                    saved.setProperty("html",html);
-                    save(saved,cache);
-                }
+            var cached=parse(read(cache).getProperty("html",""));
+            if(!cached.isEmpty()) return cached;
+            String html=get(menuUrl(day));
+            var menu=parse(html);
+            if(!menu.isEmpty()){
+                var saved=new Properties(); saved.setProperty("html",html); save(saved,cache);
             }
-        }catch(Exception ignored){ /* Missing baseline is shown in the comparison. */ }
+            return menu;
+        }catch(Exception unavailable){return List.of();}
     }
+    static void loadPrevious(LocalDate day){previous=historicalMenu(day);}
     record StationChange(String station,List<String> added,List<String> removed) {}
     static List<StationChange> changes=List.of();
     static Map<String,List<Dish>> byStation(List<Dish> menu){
@@ -213,8 +211,8 @@ public class PlateNotes {
         return map;
     }
     static String enc(String s){return URLEncoder.encode(s,StandardCharsets.UTF_8);}
-    static final List<String> pages=List.of("/menu","/ingredients","/updates","/recipes");
-    static final List<String> labels=List.of("Full menu","Ingredients","Updates","Create recipes with AI");
+    static final List<String> pages=List.of("/","/menu","/ingredients","/updates","/recipes");
+    static final List<String> labels=List.of("Home","Full menu","Ingredients","Updates","Create recipes with AI");
     static final Map<String,String> halls=Map.of("19","Yahentamitsi","16","South Campus","51","251 North");
     static StringBuilder navigation(String page,String hall){
         var body=new StringBuilder("<header><div class=mast><a href=/>Hungry Terps<span class=dot>.</span></a><span>COLLEGE PARK, MD</span></div></header><main>");
@@ -235,9 +233,9 @@ public class PlateNotes {
     }
     static void handlePage(HttpExchange x)throws Exception{
         String page=x.getRequestURI().getPath();
-        if(page.equals("/")) page="/menu";
         if(!pages.contains(page)){respond(x,404,"Page unavailable");return;}
         var q=fields(Objects.toString(x.getRequestURI().getRawQuery(),""));
+        if(page.equals("/")&&(q.containsKey("dish")||q.containsKey("meal")||x.getRequestMethod().equals("POST"))) page="/menu";
         String hall=q.getOrDefault("hall","19");
         if(!halls.containsKey(hall)){respond(x,404,"Unknown dining hall");return;}
         StringBuilder body=navigation(page,hall);
@@ -267,9 +265,13 @@ public class PlateNotes {
             if(!rating.matches("[1-5]")||note.length()>500||dishes.stream().noneMatch(d->key(d).equals(target))){respond(x,400,"Invalid review or serving");return;}
             var next=new Properties();next.putAll(reviews);next.setProperty(selected+"|"+user,rating+note);
             save(next,data.resolve(demo?"demo-reviews.properties":"reviews.properties"));reviews.putAll(next);
-            x.getResponseHeaders().set("Location","/?dish="+enc(selected));x.sendResponseHeaders(303,-1);x.close();return;
+            x.getResponseHeaders().set("Location","/menu?dish="+enc(selected));x.sendResponseHeaders(303,-1);x.close();return;
         }
         if(!x.getRequestMethod().equals("GET")){respond(x,405,"Method unavailable");return;}
+        if(page.equals("/")){
+            DailyBrief.render(body,LocalDate.parse(date),dishes,previous,demo);
+            respond(x,200,layout+body+"</main>");return;
+        }
         if(page.equals("/updates")){
             showChanges(body);
             respond(x,200,layout+body+"</main>");return;

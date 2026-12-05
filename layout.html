@@ -69,3 +69,10 @@ document.querySelector('#match').textContent=count+' matching station'+(count===
 find.oninput=update;for(const btn of document.querySelectorAll('[data-filter]'))btn.onclick=()=>{filter=btn.dataset.filter;for(const b of document.querySelectorAll('[data-filter]'))b.setAttribute('aria-pressed',String(b===btn));update()};update()
 })
 </script>
+<style>
+.brief { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px;margin:18px 0 28px }
+.brief article { margin:0;border-top:4px solid var(--gold);padding:20px;background:white }
+.brief article:first-child { border-top-color:var(--red) }
+.brief h2 { margin:0 0 8px;font-size:24px }
+.brief p { margin:0;line-height:1.55 }
+</style>
