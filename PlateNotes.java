@@ -318,11 +318,13 @@ public class PlateNotes {
         body.append("</main>");
         respond(x,200,layout+body);
     }
+    static String menuStation(Dish dish){
+        return dish.station.equals("Good Food GF Sides") ? "Good Food Gluten Free" : dish.station.replaceFirst(" Sides$", "");
+    }
     static void renderMenuStations(StringBuilder body,List<Dish> visibleDishes){
         var menuStations=new LinkedHashMap<String,List<Dish>>();
         for(Dish d:visibleDishes){
-            String station=d.station.equals("Good Food GF Sides")
-                ? "Good Food Gluten Free" : d.station.replaceFirst(" Sides$", "");
+            String station=menuStation(d);
             menuStations.computeIfAbsent(station,k->new ArrayList<>()).add(d);
         }
         for(var station:menuStations.entrySet()){

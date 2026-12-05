@@ -56,8 +56,49 @@ final class DailyBrief {
            .append(PlateNotes.esc(description)).append("</p></article>");
     }
 
+    private static Map<String,List<PlateNotes.Dish>> stations(List<PlateNotes.Dish> menu){
+        var result=new LinkedHashMap<String,List<PlateNotes.Dish>>();
+        for(var dish:menu)result.computeIfAbsent(PlateNotes.menuStation(dish),key->new ArrayList<>()).add(dish);
+        return result;
+    }
+
+    private static void changeLine(StringBuilder out,String label,List<String> names){
+        if(names.isEmpty())return;
+        out.append("<p><strong>").append(label).append("</strong> ")
+            .append(PlateNotes.esc(names.getFirst()));
+        if(names.size()>1)out.append(" <small>+").append(names.size()-1).append(" more</small>");
+        out.append("</p>");
+    }
+
+    private static void stationRoundup(StringBuilder out,List<PlateNotes.Dish> menu,List<PlateNotes.Dish> prior){
+        // Preserve source order within each group, putting entrées first for the short examples.
+        var priority=Comparator.comparing(DailyBrief::entree).reversed();
+        var current=stations(menu.stream().sorted(priority).toList());
+        var previous=stations(prior.stream().sorted(priority).toList());
+        var names=new TreeSet<String>(String.CASE_INSENSITIVE_ORDER);
+        names.addAll(current.keySet());
+        names.addAll(previous.keySet());
+        var rows=new StringBuilder();
+        int count=0;
+        for(String name:names){
+            var now=current.getOrDefault(name,List.of());
+            var before=previous.getOrDefault(name,List.of());
+            var added=PlateNotes.difference(now,before);
+            var removed=PlateNotes.difference(before,now);
+            if(added.isEmpty()&&removed.isEmpty())continue;
+            count++;
+            rows.append("<article><h3>").append(PlateNotes.esc(name)).append("</h3><div>");
+            changeLine(rows,"Added",added);
+            changeLine(rows,"Off today",removed);
+            rows.append("</div></article>");
+        }
+        out.append("<section class=roundup><header><h2>Around the hall</h2><span>")
+            .append(count).append(count==1?" station changed":" stations changed").append("</span></header>")
+            .append(rows).append("</section>");
+    }
+
     static void render(StringBuilder body,LocalDate today,List<PlateNotes.Dish> menu,List<PlateNotes.Dish> yesterday,boolean demo){
-        body.append("<section class=cover><small>YAHENTAMITSI · ").append(today.format(DateTimeFormatter.ofPattern("EEEE, MMMM d",Locale.US)))
+        body.append("<section class=brief-cover><small>YAHENTAMITSI · ").append(today.format(DateTimeFormatter.ofPattern("EEEE, MMMM d",Locale.US)))
             .append("</small><h1>New day summary</h1></section>");
         if(demo||menu.isEmpty()){body.append("<p>The daily summary needs a live menu and recent menu history.</p>");return;}
         load(today,yesterday);
@@ -86,6 +127,7 @@ final class DailyBrief {
         body.append("<p>Changes since yesterday · ").append(week.size()).append(" of 7 previous menus available</p>");
         if(cards.isEmpty())body.append("<p>No major entrée or smoothie changes stood out today.</p>");
         else body.append("<div class=brief>").append(cards).append("</div>");
+        stationRoundup(body,menu,prior);
         body.append("<p><a href='/menu'>Explore the full menu</a> · <a href='/updates'>All station updates</a></p>");
     }
 }
