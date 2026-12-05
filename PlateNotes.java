@@ -134,11 +134,11 @@ public class PlateNotes {
             x.getResponseHeaders().set("Location","/?dish="+enc(selected));x.sendResponseHeaders(303,-1);x.close();return;
         }
         if(!x.getRequestMethod().equals("GET")){respond(x,405,"Method unavailable");return;}
-        StringBuilder body=new StringBuilder("<header>Plate Notes <span>UMD DINING</span></header><main>");
+        StringBuilder body=new StringBuilder("<header><div class=mast><a href=/>Hungry Terps<span class=dot>.</span></a><span>COLLEGE PARK, MD</span></div></header><main>");
         Dish chosen=null;
         for(Dish d:dishes)if(key(d).equals(selected))chosen=d;
         if(chosen==null){
-            body.append("<small>COLLEGE PARK · ").append(date).append("</small><h1>Yahentamitsi</h1><p>Dining hall menu &amp; student reviews</p>");
+            body.append("<section class=cover><small>DINING GUIDE &nbsp;/&nbsp; ").append(date).append("</small><h1>Yahentamitsi</h1><p>Dining hall menu &amp; student reviews</p><div class=napkin aria-hidden=true><i></i></div></section>");
             if(!warning.isBlank())body.append("<aside>").append(esc(warning)).append("</aside>");
             if(!updated.isBlank())body.append("<small>Updated ").append(Instant.parse(updated).atZone(ZONE).format(DateTimeFormatter.ofPattern("h:mm a z"))).append("</small>");
             var meals=new LinkedHashSet<String>();for(Dish d:dishes)meals.add(d.meal);
@@ -179,6 +179,6 @@ public class PlateNotes {
         int port=Integer.parseInt(System.getenv().getOrDefault("PORT","8080"));
         var server=HttpServer.create(new InetSocketAddress(port),32);
         server.createContext("/",x->{try{handle(x);}catch(Exception e){e.printStackTrace();respond(x,500,"Could not complete request");}});
-        server.start();System.out.println("Plate Notes: http://localhost:"+port);
+        server.start();System.out.println("Hungry Terps: http://localhost:"+port);
     }
 }
