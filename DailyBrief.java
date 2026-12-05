@@ -41,25 +41,53 @@ final class DailyBrief {
         return dish.name().toLowerCase(Locale.ROOT).contains("smoothie")?"Smoothies":PlateNotes.menuStation(dish);
     }
 
+    private static String timing(Set<String> served,Set<String> day){
+        if(served.size()>1&&served.equals(day))return "All day";
+        if(served.size()==1){
+            String meal=served.iterator().next();
+            if(meal.equalsIgnoreCase("Breakfast"))return "Breakfast only";
+            if(meal.equalsIgnoreCase("Brunch"))return "Breakfast only (brunch)";
+            if(meal.equalsIgnoreCase("Lunch")||meal.equalsIgnoreCase("Dinner"))return "Afternoon only ("+meal.toLowerCase(Locale.ROOT)+")";
+        }
+        if(served.contains("Lunch")&&served.contains("Dinner")&&served.size()==2)return "Afternoon only (lunch and dinner)";
+        return String.join(" and ",served);
+    }
+
+    private static Set<String> mealPeriods(List<PlateNotes.Dish> menu){
+        var result=new LinkedHashSet<String>();
+        for(var d:menu)result.add(d.meal());
+        return result;
+    }
+
     private static Map<String,Map<String,String>> selections(List<PlateNotes.Dish> menu){
+        var day=mealPeriods(menu);
         var groups=new LinkedHashMap<String,Map<String,String>>();
+        var servings=new LinkedHashMap<String,Map<String,List<PlateNotes.Dish>>>();
         for(var dish:menu)if(featuredDish(dish))
-            groups.computeIfAbsent(group(dish),key->new LinkedHashMap<>()).putIfAbsent(dish.id(),dish.name());
+            servings.computeIfAbsent(group(dish),key->new LinkedHashMap<>())
+                .computeIfAbsent(dish.id(),key->new ArrayList<>()).add(dish);
+        servings.forEach((station,items)->{
+            var labels=new LinkedHashMap<String,String>();
+            items.forEach((id,entries)->labels.put(id,entries.getFirst().name()+" — "+timing(mealPeriods(entries),day)));
+            groups.put(station,labels);
+        });
         return groups;
     }
 
     private static String chefProfile(List<PlateNotes.Dish> day){
-        var dishes=day.stream().filter(d->d.station().equalsIgnoreCase("Chef's Corner")).toList();
-        String names=PlateNotes.recipes(dishes).values().toString().toLowerCase(Locale.ROOT);
-        if(names.contains("yogurt")&&names.contains("granola")&&names.matches(".*(berry|melon|grapes|pineapple|fruit).*"))
-            return "yogurt, fruit and granola";
-        return String.join(" and ",dishes.stream().filter(DailyBrief::entree).map(PlateNotes.Dish::name).distinct().limit(2).toList());
+        var meals=new LinkedHashSet<String>();
+        for(String meal:mealPeriods(day)){
+            var dishes=day.stream().filter(d->d.station().equalsIgnoreCase("Chef's Corner")&&d.meal().equals(meal)).toList();
+            String names=PlateNotes.recipes(dishes).values().toString().toLowerCase(Locale.ROOT);
+            if(names.contains("yogurt")&&names.contains("granola")&&names.matches(".*(berry|melon|grapes|pineapple|fruit).*"))meals.add(meal);
+        }
+        return meals.isEmpty()?"":"Yogurt, fruit and granola — "+timing(meals,mealPeriods(day));
     }
 
     private static String examples(Map<String,String> from,Map<String,String> other,Map<String,Integer> frequency){
-        return from.entrySet().stream().filter(e->!other.containsKey(e.getKey()))
+        return from.entrySet().stream().filter(e->!e.getValue().equals(other.get(e.getKey())))
             .sorted(Comparator.comparingInt(e->frequency.getOrDefault(e.getKey(),0)))
-            .limit(2).map(Map.Entry::getValue).collect(java.util.stream.Collectors.joining(" · "));
+            .limit(2).map(Map.Entry::getValue).collect(java.util.stream.Collectors.joining("\n"));
     }
 
     private static void side(StringBuilder out,String label,String dishes,String empty){
@@ -83,6 +111,7 @@ final class DailyBrief {
         var prior=week.get(today.minusDays(1));
         if(prior==null){body.append("<p>Yesterday’s menu is unavailable for comparison.</p>");return;}
         var cards=new StringBuilder();
+        var unchanged=new StringBuilder();
         var oldGroups=selections(prior);
         var newGroups=selections(menu);
         var frequency=new HashMap<String,Map<String,Integer>>();
@@ -102,17 +131,35 @@ final class DailyBrief {
             String title=station;
             if(station.equals("Chef's Corner")){
                 String oldProfile=chefProfile(prior),newProfile=chefProfile(menu);
-                if(!oldProfile.equals(newProfile)&&(oldProfile.equals("yogurt, fruit and granola")||newProfile.equals("yogurt, fruit and granola"))){
-                    before=oldProfile;
-                    after=newProfile;
+                if(!oldProfile.equals(newProfile)){
+                    if(!oldProfile.isEmpty())before=oldProfile;
+                    if(!newProfile.isEmpty())after=newProfile;
                     if(today.getDayOfWeek().getValue()>=6)title="Weekend at Chef’s Corner";
+                }else if(!newProfile.isEmpty()){
+                    newItems=new LinkedHashMap<>(newItems);
+                    oldItems=new LinkedHashMap<>(oldItems);
+                    newItems.put("chef-breakfast",newProfile);
+                    oldItems.put("chef-breakfast",oldProfile);
                 }
+            }
+            var stable=new ArrayList<String>();
+            for(var item:newItems.entrySet())
+                if(item.getValue().equals(oldItems.get(item.getKey())))stable.add(item.getValue());
+            if(!stable.isEmpty()){
+                unchanged.append("<article><h3>").append(PlateNotes.esc(station)).append("</h3>");
+                for(String dish:stable)unchanged.append("<p>").append(PlateNotes.esc(dish)).append("</p>");
+                unchanged.append("</article>");
             }
             if(!before.isEmpty()||!after.isEmpty())card(cards,title,before,after);
         }
         body.append("<p>Changes since yesterday · ").append(week.size()).append(" of 7 previous menus available</p>");
-        if(cards.isEmpty())body.append("<p>No major entrée or smoothie changes stood out today.</p>");
-        else body.append("<div class=brief>").append(cards).append("</div>");
+        if(!cards.isEmpty())body.append("<div class=brief>").append(cards).append("</div>");
+        if(!unchanged.isEmpty()||cards.isEmpty()){
+            body.append("<section class=stable-menu><h2>No changes</h2>");
+            if(unchanged.isEmpty())body.append("<p>No featured dishes were listed for either day.</p>");
+            else body.append("<div class=stable-grid>").append(unchanged).append("</div>");
+            body.append("</section>");
+        }
         body.append("<p><a href='/menu'>Explore the full menu</a> · <a href='/updates'>All station updates</a></p>");
     }
 }
