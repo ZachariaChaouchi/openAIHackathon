@@ -157,7 +157,7 @@ public class PlateNotes {
         if(today.equals(date)&&Instant.now().isBefore(retry))return;
         if(!today.equals(date)){date=today;previous=List.of();notes="";dishes=List.of();updated="";}
         if(demo){
-            dishes=List.of(new Dish("Lunch","Grill","sample1","Grilled chicken sandwich"),new Dish("Lunch","Garden","sample2","Roasted vegetable bowl"),new Dish("Dinner","Grill","sample3","Black bean burger"));
+            dishes=List.of(new Dish("Lunch","Grill","sample1","Grilled chicken sandwich"),new Dish("Lunch","Garden","sample2","Roasted vegetable bowl"),new Dish("Lunch","Grill Sides","sample4","Seasoned fries"),new Dish("Dinner","Grill","sample3","Black bean burger"));
             warning="Sample menu for testing";retry=Instant.now().plusSeconds(300);return;
         }
         loadPrevious(LocalDate.parse(today).minusDays(1));
@@ -185,6 +185,17 @@ public class PlateNotes {
         }else retry=Instant.now().plusSeconds(120);
     }
     static String esc(String s){return s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;");}
+    static void filterLink(StringBuilder body,String label,String meal,String type,boolean active){
+        body.append("<a class='").append(active?"active":"").append("' href='/menu?meal=").append(enc(meal))
+            .append("&amp;type=").append(enc(type)).append("'>").append(esc(label)).append("</a>");
+    }
+    static String dishType(Dish d){
+        String station=d.station.toLowerCase(Locale.ROOT), name=d.name.toLowerCase(Locale.ROOT);
+        if(station.matches(".*\\b(sides?|condiments?|toppings?|dressings?|ingredients?|desserts?|beverages?)\\b.*")) return "Sides & ingredients";
+        if(name.matches(".*\\b(burger|sandwich|bowl|pizza|wrap|taco|burrito|stew|soup)\\b.*")) return "Mains";
+        if(station.contains("salad bar") || name.matches(".*\\b(sauce|syrup|fries|ketchup|mustard|butter|dressing|rolls?|potatoes|broccoli|rice|lettuce|salsa|croutons|shredded|diced|sliced)\\b.*")) return "Sides & ingredients";
+        return "Mains";
+    }
     static String key(Dish d){return date+"|"+d.meal+"|"+d.station+"|"+d.id;}
     static Map<String,String> fields(String s){
         var map=new HashMap<String,String>();
@@ -260,16 +271,32 @@ public class PlateNotes {
             if(!warning.isBlank())body.append("<aside>").append(esc(warning)).append("</aside>");
             if(!updated.isBlank())body.append("<small>Updated ").append(Instant.parse(updated).atZone(ZONE).format(DateTimeFormatter.ofPattern("h:mm a z"))).append("</small>");
 
-            var meals=new LinkedHashSet<String>();for(Dish d:dishes)meals.add(d.meal);
-            String meal=q.getOrDefault("meal",meals.stream().findFirst().orElse(""));
-            body.append("<nav>");for(String m:meals)body.append("<a class='").append(m.equals(meal)?"active":"").append("' href='/menu?meal=").append(enc(m)).append("'>").append(esc(m)).append("</a>");body.append("</nav>");
-            String station="";
-            for(Dish d:dishes)if(d.meal.equals(meal)){
-                if(!station.equals(d.station)){station=d.station;body.append("<h2>").append(esc(station)).append("</h2>");}
+            var meals=new LinkedHashSet<String>();
+            meals.add("All meals");
+            for(Dish d:dishes) meals.add(d.meal);
+            String meal=q.getOrDefault("meal","All meals");
+            String type=q.getOrDefault("type","All items");
+            body.append("<nav aria-label='Choose meal'>");
+            for(String m:meals) filterLink(body,m,m,type,m.equals(meal));
+            body.append("</nav><nav aria-label='Choose item type'>");
+            for(String t:List.of("All items","Mains","Sides & ingredients")) filterLink(body,t,meal,t,t.equals(type));
+            body.append("</nav>");
+            int shown=0;
+            String station="",lastMeal="";
+            for(Dish d:dishes){
+                if(!meal.equals("All meals")&&!meal.equals(d.meal)) continue;
+                if(!type.equals("All items")&&!type.equals(dishType(d))) continue;
+                shown++;
+                if(!lastMeal.equals(d.meal)){
+                    lastMeal=d.meal; station="";
+                    if(meal.equals("All meals")) body.append("<h2>").append(esc(lastMeal)).append("</h2>");
+                }
+                if(!station.equals(d.station)){station=d.station;body.append("<h3>").append(esc(station)).append("</h3>");}
                 var scores=new IntSummaryStatistics();
                 for(String k:reviews.stringPropertyNames())if(k.split("\\|",-1)[3].equals(d.id))scores.accept(reviews.getProperty(k).charAt(0)-'0');
                 body.append("<a class=row href='/menu?dish=").append(enc(key(d))).append("'><b>").append(esc(d.name)).append("</b><span>").append(scores.getCount()==0?"Rate dish":String.format(Locale.US,"★ %.1f (%d)",scores.getAverage(),scores.getCount())).append(" ›</span></a>");
             }
+            if(shown==0) body.append("<p>No items match these filters.</p>");
         }else{
             String prefix=key(chosen)+"|",mine=reviews.getProperty(prefix+user,"");
             body.append("<a href='/menu?meal=").append(enc(chosen.meal)).append("'>← Menu</a><p>").append(esc(chosen.meal+" · "+chosen.station)).append("</p><h1>").append(esc(chosen.name)).append("</h1><form method=post><input type=hidden name=dish value=\"").append(esc(selected)).append("\"><fieldset><legend>Your rating</legend>");
