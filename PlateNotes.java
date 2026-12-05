@@ -295,7 +295,13 @@ public class PlateNotes {
                 .filter(d->meal.equals("All meals")||meal.equals(d.meal))
                 .filter(d->type.equals("All items")||type.equals(dishType(d)))
                 .toList();
-            for(var station:byStation(visibleDishes).entrySet()){
+            var menuStations=new LinkedHashMap<String,List<Dish>>();
+            for(Dish d:visibleDishes){
+                String station=d.station.equals("Good Food GF Sides")
+                    ? "Good Food Gluten Free" : d.station.replaceFirst(" Sides$", "");
+                menuStations.computeIfAbsent(station,k->new ArrayList<>()).add(d);
+            }
+            for(var station:menuStations.entrySet()){
                 body.append("<details class=menu-station><summary>").append(esc(station.getKey())).append("</summary>");
                 var stationMeals=new LinkedHashMap<String,List<Dish>>();
                 for(Dish d:station.getValue()) stationMeals.computeIfAbsent(d.meal,k->new ArrayList<>()).add(d);
