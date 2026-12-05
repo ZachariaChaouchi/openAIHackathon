@@ -42,6 +42,12 @@ article p { white-space:pre-wrap; overflow-wrap:anywhere }
 footer { margin-top:35px; border-top:3px double var(--rule); padding:15px 0 }
 :focus-visible { outline:3px solid #1f6582; outline-offset:3px }
 @media(max-width:620px){.mast,main{padding-left:18px;padding-right:18px}.napkin{display:none}.mast>span{font-size:9px}.cover{padding-top:6px}fieldset label{padding:6px}}
+.menu-station { margin:10px 0; border:1px solid var(--rule); border-radius:6px; background:#fffdf6 }
+.menu-station summary { padding:13px 16px; cursor:pointer; font:bold 18px var(--serif) }
+.menu-station summary::marker { color:var(--red) }
+.menu-station summary:hover,.menu-station[open] summary { background:#f1e9d8 }
+.menu-station .row { padding-inline:16px }
+.menu-station .row:last-child { border-bottom:0 }
 </style>
 <style>
 :root{--gold:#ffca28}
