@@ -291,25 +291,26 @@ public class PlateNotes {
             body.append("</nav><nav aria-label='Choose item type'>");
             for(String t:List.of("All items","Mains","Sides & ingredients")) filterLink(body,t,meal,t,t.equals(type));
             body.append("</nav>");
-            var visibleMeals=new LinkedHashMap<String,List<Dish>>();
-            for(Dish d:dishes){
-                if(!meal.equals("All meals")&&!meal.equals(d.meal)) continue;
-                if(!type.equals("All items")&&!type.equals(dishType(d))) continue;
-                visibleMeals.computeIfAbsent(d.meal,k->new ArrayList<>()).add(d);
-            }
-            for(var visibleMeal:visibleMeals.entrySet()){
-                if(meal.equals("All meals")) body.append("<h2>").append(esc(visibleMeal.getKey())).append("</h2>");
-                for(var station:byStation(visibleMeal.getValue()).entrySet()){
-                    body.append("<details class=menu-station><summary>").append(esc(station.getKey())).append("</summary>");
-                    for(Dish d:station.getValue()){
+            var visibleDishes=dishes.stream()
+                .filter(d->meal.equals("All meals")||meal.equals(d.meal))
+                .filter(d->type.equals("All items")||type.equals(dishType(d)))
+                .toList();
+            for(var station:byStation(visibleDishes).entrySet()){
+                body.append("<details class=menu-station><summary>").append(esc(station.getKey())).append("</summary>");
+                var stationMeals=new LinkedHashMap<String,List<Dish>>();
+                for(Dish d:station.getValue()) stationMeals.computeIfAbsent(d.meal,k->new ArrayList<>()).add(d);
+                for(var stationMeal:stationMeals.entrySet()){
+                    body.append("<div class=station-meal><h3>").append(esc(stationMeal.getKey())).append("</h3>");
+                    for(Dish d:stationMeal.getValue()){
                         var scores=new IntSummaryStatistics();
                         for(String k:reviews.stringPropertyNames())if(k.split("\\|",-1)[3].equals(d.id))scores.accept(reviews.getProperty(k).charAt(0)-'0');
                         body.append("<a class=row href='/menu?dish=").append(enc(key(d))).append("'><b>").append(esc(d.name)).append("</b><span>").append(scores.getCount()==0?"Rate dish":String.format(Locale.US,"★ %.1f (%d)",scores.getAverage(),scores.getCount())).append(" ›</span></a>");
                     }
-                    body.append("</details>");
+                    body.append("</div>");
                 }
+                body.append("</details>");
             }
-            if(visibleMeals.isEmpty()) body.append("<p>No items match these filters.</p>");
+            if(visibleDishes.isEmpty()) body.append("<p>No items match these filters.</p>");
         }else{
             String prefix=key(chosen)+"|",mine=reviews.getProperty(prefix+user,"");
             body.append("<a href='/menu?meal=").append(enc(chosen.meal)).append("'>← Menu</a><p>").append(esc(chosen.meal+" · "+chosen.station)).append("</p><h1>").append(esc(chosen.name)).append("</h1><form method=post><input type=hidden name=dish value=\"").append(esc(selected)).append("\"><fieldset><legend>Your rating</legend>");
