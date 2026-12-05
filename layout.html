@@ -78,10 +78,9 @@ find.oninput=update;for(const btn of document.querySelectorAll('[data-filter]'))
 .brief article:first-child { background:#fff1c7;border-left-color:#c99000 }
 .brief h2 { margin:0 0 7px;font-size:23px }
 .brief p { margin:0;line-height:1.5 }
-.roundup header { display:flex;align-items:baseline;justify-content:space-between;gap:12px;background:transparent;color:var(--ink);border-bottom:3px double var(--rule);padding:0 0 10px }
-.roundup header h2 { margin:0 }.roundup header span { font-size:14px }
-.roundup article { display:grid;grid-template-columns:minmax(120px,1fr) 3fr;gap:14px;padding:14px 4px;border:0;border-bottom:1px solid var(--rule);background:transparent;margin:0 }
-.roundup h3,.roundup p { margin:0 }.roundup p+p { margin-top:4px }
-.roundup strong { font-size:13px;color:var(--red) }.roundup small { color:#655a4b;white-space:nowrap }
-@media(max-width:600px){.brief,.roundup article{grid-template-columns:1fr}.roundup article{gap:5px}}
+.menu-shift { display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:start }
+.menu-shift small { display:block;margin:4px 0;color:#67574a }
+.menu-shift>span { margin-top:24px;color:var(--red);font-size:22px;line-height:1 }
+.menu-shift>div:last-child p { font-weight:650 }
+@media(max-width:680px){.brief{grid-template-columns:1fr}}
 </style>
