@@ -1,0 +1,50 @@
+<h1>Create recipes with AI</h1>
+<p>Pick a dish. Check what you can make from today’s menu at Yahentamitsi.</p>
+<form id="recipe" class="recipebox"><label for="query">What would you like to make?</label><input id="query" maxlength="120" required placeholder="Try tiramisu or a yogurt parfait"><button id="generate">Check recipe</button></form>
+<h2>Popular recipes</h2><div class="ideas" id="ideas"></div>
+<p role="status" id="status"></p><article hidden id="result" class="recipeout"><h2></h2><div id="steps"></div><div id="sources"></div></article>
+<script>
+addEventListener('DOMContentLoaded',()=>{
+const byId=id=>document.getElementById(id);
+const catalog={
+'Tres leches':{ingredients:[['Sponge cake','1 slice'],['Sweetened condensed milk','1 tbsp'],['Evaporated milk','1 tbsp'],['Heavy cream','1 tbsp']],method:'Mix the three milks. Spoon gradually over the pierced cake, then chill until absorbed.',equipment:'refrigeration',source:'King Arthur Baking · Tres Leches Cake'},
+'Tiramisu':{ingredients:[['Ladyfingers','3'],['Espresso','2 tbsp'],['Mascarpone','¼ cup'],['Sugar','1 tsp'],['Cocoa powder','½ tsp']],method:'Sweeten the mascarpone. Briefly dip the ladyfingers in cooled espresso, layer with the cream, dust with cocoa and chill.',equipment:'refrigeration',source:'King Arthur Baking · Tiramisu'},
+'Yogurt parfait':{ingredients:[['Vanilla Greek Yogurt|Blueberry Yogurt|Yogurt Plain','¾ cup'],['Cereal Granola|Granola','¼ cup']],method:'Spoon half the yogurt into a cup, sprinkle with half the granola, then repeat. Serve immediately.'},
+'Cucumber feta salad':{ingredients:[['Cucumber|Sliced Cucumber','1 cup'],['Feta Cheese','2 tbsp'],['Olive Oil','1 tsp']],method:'Cut the cucumber into bite-size pieces. Toss with the oil, then fold in the crumbled feta.'}
+};
+const inventory=[...byId('inventory').children].map(el=>({name:el.textContent,...el.dataset}));
+function saved(name,recipe){
+ const meals=[...new Set(inventory.map(i=>i.meal))];
+ if(!meals.length)return 'Today’s menu is unavailable.';
+ const matches=meals.map(meal=>recipe.ingredients.map(([aliases,amount])=>({label:aliases.split('|')[0],amount,item:inventory.find(i=>i.meal===meal&&aliases.toLowerCase().split('|').includes(i.name.toLowerCase()))})));
+ matches.sort((a,b)=>b.filter(x=>x.item).length-a.filter(x=>x.item).length);
+ const best=matches[0], missing=best.filter(x=>!x.item);
+ if(missing.length)return 'Limited ingredients · A realistic '+name.toLowerCase()+' needs '+missing.map(x=>x.label.toLowerCase()).join(', ')+'. These essentials are missing from the closest single-meal match.';
+ return 'Makes 1 serving · '+best[0].item.meal+'\n\n'+best.map(x=>x.amount+' '+x.item.name+' · '+x.item.station).join('\n')+'\n\n'+recipe.method+(recipe.equipment?' Requires '+recipe.equipment+'.':'');
+}
+for(const name of Object.keys(catalog)){const button=document.createElement('button');button.textContent=name;button.onclick=()=>{byId('query').value=name;byId('recipe').requestSubmit()};byId('ideas').append(button)}
+let sequence=0;
+byId('recipe').onsubmit=async event=>{
+ event.preventDefault();const name=byId('query').value.trim();if(!name)return;
+ const seq=++sequence;byId('status').textContent='Researching the recipe and checking today’s menu…';byId('result').hidden=true;byId('sources').replaceChildren();
+ let result='',status='',sources=[];
+ let failure='Could not reach the recipe research service.';
+ try{
+ const res=await fetch('/recipe-research',{method:'POST',body:name});
+ if(!res.ok){failure=res.status===503?'The server started without an OpenAI API key.':await res.text();throw Error();}
+ const data=await res.json();const parts=response=>response.output.flatMap(o=>o.content||[]).filter(p=>p.type==='output_text');
+ result=parts(data.plan).map(p=>p.text).join('\n').trim();if(!result)throw Error();
+ sources=parts(data.research).flatMap(p=>p.annotations||[]).filter(a=>a.type==='url_citation'&&/^https?:\/\//i.test(a.url));
+ status='AI recipe research · Today’s menu';
+ }catch{
+ const entry=Object.entries(catalog).find(([n])=>n.toLowerCase()===name.toLowerCase());
+ if(entry){result=saved(entry[0],entry[1]);status='Saved recipe guide · '+failure;if(entry[1].source)result+='\n\nReference: '+entry[1].source}
+ else{result='Live research is unavailable for this dish. The popular recipes above can still be checked against today’s menu.';status=failure}
+ }
+ if(seq!==sequence)return;
+ byId('status').textContent=status;byId('result').querySelector('h2').textContent=name;
+ byId('steps').textContent=result;byId('result').hidden=false;
+ for(const [url,title] of new Map(sources.map(a=>[a.url,a.title]))){const a=document.createElement('a');a.href=url;a.textContent=title||new URL(url).hostname;a.target='_blank';a.rel='noopener noreferrer';byId('sources').append(document.createElement('br'),a)}
+};
+})
+</script>

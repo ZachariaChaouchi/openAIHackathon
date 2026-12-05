@@ -44,16 +44,17 @@ public class PlateNotes {
         var links=Pattern.compile("(?is)<a\\b([^>]*)>(.*?)</a>").matcher(html);
         while(links.find()){
             String id=attr(" "+links.group(1),"id");
+            if(id.startsWith("tab-")) meals.put(attr(" "+links.group(1),"href").replace("#",""),plain(links.group(2)));
             if(id.matches("meal_\\d+_tab")) meals.put(id.replace("_tab","_content"),plain(links.group(2)));
         }
-        var tokens=Pattern.compile("(?is)<div\\b[^>]*\\bid=['\"]meal_\\d+_content['\"][^>]*>|<h[1-6]\\b[^>]*>.*?</h[1-6]>|<a\\b[^>]*href=['\"][^'\"]*label\\.aspx[^'\"]*['\"][^>]*>.*?</a>").matcher(html);
+        var tokens=Pattern.compile("(?is)<div\\b[^>]*\\bid=['\"](?:meal_\\d+_content|pane-\\d+)['\"][^>]*>|<h[1-6]\\b[^>]*>.*?</h[1-6]>|<a\\b[^>]*href=['\"][^'\"]*label\\.aspx[^'\"]*['\"][^>]*>.*?</a>").matcher(html);
         var found=new LinkedHashSet<Dish>();
         String meal="Menu",station="Menu";
         while(tokens.find()){
             String token=tokens.group(),lower=token.toLowerCase(Locale.ROOT);
             if(lower.startsWith("<div")){
                 String id=attr(token,"id");
-                meal=meals.getOrDefault(id,"Meal "+id.split("_")[1]);station="Menu";
+                meal=meals.getOrDefault(id,"Meal "+id);station="Menu";
             }else if(lower.startsWith("<h")){station=plain(token);}
             else{
                 var code=Pattern.compile("(?i)RecNumAndPort=([0-9A-Za-z-]+)").matcher(token);
@@ -73,37 +74,115 @@ public class PlateNotes {
         if(Files.exists(file))try(var in=Files.newInputStream(file)){p.load(in);}
         return p;
     }
+    static List<Dish> previous=List.of();
+    static String notes="";
+    static String menuUrl(LocalDate day){
+        return SOURCE+"?locationNum=19&dtdate="+day.format(DateTimeFormatter.ofPattern("M/d/yyyy"));
+    }
+    static Map<String,String> recipes(List<Dish> menu){
+        var result=new LinkedHashMap<String,String>();
+        for(Dish dish:menu) result.putIfAbsent(dish.id,dish.name);
+        return result;
+    }
+    static List<String> difference(List<Dish> left,List<Dish> right){
+        var result=recipes(left);
+        result.keySet().removeAll(recipes(right).keySet());
+        return List.copyOf(result.values());
+    }
+    static void loadPrevious(LocalDate day){
+        Path cache=data.resolve(day+".properties");
+        try{
+            String html=read(cache).getProperty("html","");
+            previous=parse(html);
+            if(previous.isEmpty()){
+                html=get(menuUrl(day));
+                previous=parse(html);
+                if(!previous.isEmpty()){
+                    var saved=new Properties();
+                    saved.setProperty("html",html);
+                    save(saved,cache);
+                }
+            }
+        }catch(Exception ignored){ /* Missing baseline is shown in the comparison. */ }
+    }
+    record StationChange(String station,List<String> added,List<String> removed) {}
+    static List<StationChange> changes=List.of();
+    static Map<String,List<Dish>> byStation(List<Dish> menu){
+        var stations=new LinkedHashMap<String,List<Dish>>();
+        for(Dish dish:menu) stations.computeIfAbsent(dish.station,k->new ArrayList<>()).add(dish);
+        return stations;
+    }
+    static List<StationChange> stationChanges(){
+        var today=byStation(dishes);
+        var yesterday=byStation(previous);
+        var stations=new LinkedHashSet<>(today.keySet());
+        stations.addAll(yesterday.keySet());
+        var result=new ArrayList<StationChange>();
+        for(String station:stations){
+            var current=today.getOrDefault(station,List.of());
+            var baseline=yesterday.getOrDefault(station,List.of());
+            var added=difference(current,baseline);
+            var removed=difference(baseline,current);
+            if(!added.isEmpty()||!removed.isEmpty()) result.add(new StationChange(station,added,removed));
+        }
+        return result;
+    }
+    static void showChanges(StringBuilder body){
+        body.append("<h1>Menu updates</h1><p>").append(LocalDate.parse(date).minusDays(1)).append(" → ").append(date).append("</p>");
+        if(previous.isEmpty()||dishes.isEmpty()){
+            body.append("<p>Waiting for both menus.</p>");
+            return;
+        }
+        if(!notes.isBlank()) body.append("<p>").append(esc(notes)).append("</p>");
+        if(changes.isEmpty()) body.append("<p>Every station has the same dishes as yesterday.</p>");
+        body.append("<div class=controls><label>Find a station or dish <input id=find type=search placeholder='Search updates'></label><div class=filters role=group aria-label='Filter updates'>");
+        for(String label:List.of("All changes","Added","Removed"))
+            body.append("<button type=button aria-pressed='").append(label.equals("All changes")).append("' data-filter='").append(label).append("'>").append(label).append("</button>");
+        body.append("</div></div><p id=match aria-live=polite></p>");
+        for(var change:changes){
+            body.append("<section class=station><h2>").append(esc(change.station)).append("</h2><div class=columns>");
+            changeCards(body,"Added",change.added);
+            changeCards(body,"Removed",change.removed);
+            body.append("</div></section>");
+        }
+    }
+    static void changeCards(StringBuilder body,String kind,List<String> names){
+        if(names.isEmpty()) return;
+        body.append("<div class=group data-kind='").append(kind).append("'><h3>").append(kind).append(" <small>").append(names.size()).append("</small></h3>");
+        for(String name:names)body.append("<div class=dish>").append(esc(name)).append("</div>");
+        body.append("</div>");
+    }
     static synchronized void refresh(){
         String today=LocalDate.now(ZONE).toString();
         if(today.equals(date)&&Instant.now().isBefore(retry))return;
-        if(!today.equals(date)){date=today;dishes=List.of();updated="";}
+        if(!today.equals(date)){date=today;previous=List.of();notes="";dishes=List.of();updated="";}
         if(demo){
             dishes=List.of(new Dish("Lunch","Grill","sample1","Grilled chicken sandwich"),new Dish("Lunch","Garden","sample2","Roasted vegetable bowl"),new Dish("Dinner","Grill","sample3","Black bean burger"));
             warning="Sample menu for testing";retry=Instant.now().plusSeconds(300);return;
         }
+        loadPrevious(LocalDate.parse(today).minusDays(1));
         Path cache=data.resolve(today+".properties");
         try{
             Properties cached=read(cache);
             String html=cached.getProperty("html","");
             if(!html.isEmpty()&&dishes.isEmpty()){dishes=parse(html);updated=cached.getProperty("time","");}
-            String home=get(SOURCE);
-            var options=Pattern.compile("(?is)<option\\b([^>]*)>(.*?)</option>").matcher(home);
-            String hall="";
-            while(options.find())if(plain(options.group(2)).toLowerCase(Locale.ROOT).contains("yahentamitsi")){
-                hall=attr(" "+options.group(1),"value");break;
-            }
-            if(!hall.matches("\\d+"))throw new IOException("Hall selector unavailable");
-            String day=LocalDate.parse(today).format(DateTimeFormatter.ofPattern("MM/dd/yyyy"));
-            String page=get(SOURCE+"?locationNum="+hall+"&dtdate="+URLEncoder.encode(day,StandardCharsets.UTF_8));
+            String page=get(menuUrl(LocalDate.parse(today)));
             var fresh=parse(page);
             if(fresh.isEmpty())throw new IOException("No dishes found");
             String time=Instant.now().toString();
             var next=new Properties();next.setProperty("html",page);next.setProperty("time",time);save(next,cache);
             dishes=fresh;updated=time;warning="";retry=Instant.now().plusSeconds(1800);
         }catch(Exception e){
-            warning=dishes.isEmpty()?"Today's menu is unavailable. Check the official menu or try again shortly.":"Showing the last saved menu for today.";
+            warning=dishes.isEmpty()?"Today's menu is unavailable. Try again shortly.":"Showing the last saved menu for today.";
             retry=Instant.now().plusSeconds(120);
         }
+        if(!previous.isEmpty()&&!dishes.isEmpty()){
+            changes=stationChanges();
+            var facts=new StringBuilder();
+            for(var c:changes) facts.append(c.station).append(" | New: ").append(c.added)
+                .append(" | Only yesterday: ").append(c.removed).append("\n");
+            notes=changes.isEmpty()?"":MenuSummary.describe(facts.toString(),data);
+        }else retry=Instant.now().plusSeconds(120);
     }
     static String esc(String s){return s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;");}
     static String key(Dish d){return date+"|"+d.meal+"|"+d.station+"|"+d.id;}
@@ -113,13 +192,49 @@ public class PlateNotes {
         return map;
     }
     static String enc(String s){return URLEncoder.encode(s,StandardCharsets.UTF_8);}
-    static synchronized void handle(HttpExchange x)throws Exception{
+    static final List<String> pages=List.of("/menu","/updates","/recipes");
+    static final List<String> labels=List.of("Full menu","Updates","Create recipes with AI");
+    static final Map<String,String> halls=Map.of("19","Yahentamitsi","16","South Campus","51","251 North");
+    static StringBuilder navigation(String page,String hall){
+        var body=new StringBuilder("<header><div class=mast><a href=/>Hungry Terps<span class=dot>.</span></a><span>COLLEGE PARK, MD</span></div></header><main>");
+        body.append("<form class=hall method=get><label for=hall>Dining hall</label> <select id=hall name=hall onchange='this.form.submit()'>");
+        for(String id:List.of("19","16","51")) body.append("<option value='").append(id)
+            .append(id.equals(hall)?"' selected>":"'>").append(halls.get(id)).append("</option>");
+        body.append("</select><noscript><button>Switch hall</button></noscript></form><nav aria-label='Pages'>");
+        for(int i=0;i<pages.size();i++)body.append("<a ").append(page.equals(pages.get(i))?"class=active aria-current=page ":"")
+            .append("href='").append(pages.get(i)).append("?hall=").append(hall).append("'>").append(labels.get(i)).append("</a>");
+        return body.append("</nav>");
+    }
+    static void handle(HttpExchange x)throws Exception{
+        if(x.getRequestURI().getPath().equals("/recipe-research")){
+            RecipeResearch.handle(x);
+            return;
+        }
+        synchronized(PlateNotes.class){handlePage(x);}
+    }
+    static void handlePage(HttpExchange x)throws Exception{
+        String page=x.getRequestURI().getPath();
+        if(page.equals("/")) page="/menu";
+        if(!pages.contains(page)){respond(x,404,"Page unavailable");return;}
+        var q=fields(Objects.toString(x.getRequestURI().getRawQuery(),""));
+        String hall=q.getOrDefault("hall","19");
+        if(!halls.containsKey(hall)){respond(x,404,"Unknown dining hall");return;}
+        StringBuilder body=navigation(page,hall);
+        if(!hall.equals("19")||page.equals("/recipes")||!page.equals("/menu")&&x.getRequestMethod().equals("POST")){
+            if(!x.getRequestMethod().equals("GET")){respond(x,405,"Method unavailable");return;}
+            if(hall.equals("19")){
+                refresh();
+                body.append(recipePage).append("<div hidden id=inventory>");
+                for(var d:dishes) body.append("<span data-station='").append(esc(d.station).replace("'","&#39;")).append("' data-meal='").append(esc(d.meal).replace("'","&#39;")).append("'>").append(esc(d.name)).append("</span>");
+                body.append("</div>");
+            }
+            respond(x,200,layout+body+"</main>");return;
+        }
         refresh();
         String cookie=Optional.ofNullable(x.getRequestHeaders().getFirst("Cookie")).orElse("");
         var match=Pattern.compile("(?:^|;\\s*)plate=([a-f0-9-]{36})(?:;|$)").matcher(cookie);
         String user=match.find()?match.group(1):UUID.randomUUID().toString();
         x.getResponseHeaders().add("Set-Cookie","plate="+user+"; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000");
-        var q=fields(Objects.toString(x.getRequestURI().getRawQuery(),""));
         String selected=q.getOrDefault("dish","");
         if(x.getRequestMethod().equals("POST")){
             byte[] bytes=x.getRequestBody().readNBytes(8193);
@@ -134,26 +249,30 @@ public class PlateNotes {
             x.getResponseHeaders().set("Location","/?dish="+enc(selected));x.sendResponseHeaders(303,-1);x.close();return;
         }
         if(!x.getRequestMethod().equals("GET")){respond(x,405,"Method unavailable");return;}
-        StringBuilder body=new StringBuilder("<header><div class=mast><a href=/>Hungry Terps<span class=dot>.</span></a><span>COLLEGE PARK, MD</span></div></header><main>");
+        if(page.equals("/updates")){
+            showChanges(body);
+            respond(x,200,layout+body+"</main>");return;
+        }
         Dish chosen=null;
         for(Dish d:dishes)if(key(d).equals(selected))chosen=d;
         if(chosen==null){
             body.append("<section class=cover><small>DINING GUIDE &nbsp;/&nbsp; ").append(date).append("</small><h1>Yahentamitsi</h1><p>Dining hall menu &amp; student reviews</p><div class=napkin aria-hidden=true><i></i></div></section>");
             if(!warning.isBlank())body.append("<aside>").append(esc(warning)).append("</aside>");
             if(!updated.isBlank())body.append("<small>Updated ").append(Instant.parse(updated).atZone(ZONE).format(DateTimeFormatter.ofPattern("h:mm a z"))).append("</small>");
+
             var meals=new LinkedHashSet<String>();for(Dish d:dishes)meals.add(d.meal);
             String meal=q.getOrDefault("meal",meals.stream().findFirst().orElse(""));
-            body.append("<nav>");for(String m:meals)body.append("<a class='").append(m.equals(meal)?"active":"").append("' href='/?meal=").append(enc(m)).append("'>").append(esc(m)).append("</a>");body.append("</nav>");
+            body.append("<nav>");for(String m:meals)body.append("<a class='").append(m.equals(meal)?"active":"").append("' href='/menu?meal=").append(enc(m)).append("'>").append(esc(m)).append("</a>");body.append("</nav>");
             String station="";
             for(Dish d:dishes)if(d.meal.equals(meal)){
                 if(!station.equals(d.station)){station=d.station;body.append("<h2>").append(esc(station)).append("</h2>");}
                 var scores=new IntSummaryStatistics();
                 for(String k:reviews.stringPropertyNames())if(k.split("\\|",-1)[3].equals(d.id))scores.accept(reviews.getProperty(k).charAt(0)-'0');
-                body.append("<a class=row href='/?dish=").append(enc(key(d))).append("'><b>").append(esc(d.name)).append("</b><span>").append(scores.getCount()==0?"Rate dish":String.format(Locale.US,"★ %.1f (%d)",scores.getAverage(),scores.getCount())).append(" ›</span></a>");
+                body.append("<a class=row href='/menu?dish=").append(enc(key(d))).append("'><b>").append(esc(d.name)).append("</b><span>").append(scores.getCount()==0?"Rate dish":String.format(Locale.US,"★ %.1f (%d)",scores.getAverage(),scores.getCount())).append(" ›</span></a>");
             }
         }else{
             String prefix=key(chosen)+"|",mine=reviews.getProperty(prefix+user,"");
-            body.append("<a href='/?meal=").append(enc(chosen.meal)).append("'>← Menu</a><p>").append(esc(chosen.meal+" · "+chosen.station)).append("</p><h1>").append(esc(chosen.name)).append("</h1><form method=post><input type=hidden name=dish value=\"").append(esc(selected)).append("\"><fieldset><legend>Your rating</legend>");
+            body.append("<a href='/menu?meal=").append(enc(chosen.meal)).append("'>← Menu</a><p>").append(esc(chosen.meal+" · "+chosen.station)).append("</p><h1>").append(esc(chosen.name)).append("</h1><form method=post><input type=hidden name=dish value=\"").append(esc(selected)).append("\"><fieldset><legend>Your rating</legend>");
             for(int n=1;n<=5;n++)body.append("<label><input required type=radio name=rating value=").append(n).append(mine.startsWith(""+n)?" checked":"").append(">").append(n).append("★</label>");
             body.append("</fieldset><label>Your review (optional)<textarea maxlength=500 name=note>").append(esc(mine.isEmpty()?"":mine.substring(1))).append("</textarea></label><button>Save review</button></form><h2>Student reviews</h2>");
             int count=0;
@@ -163,10 +282,10 @@ public class PlateNotes {
             }
             if(count==0)body.append("<p>Be the first to review this dish.</p>");
         }
-        body.append("<footer><a href='https://nutrition.umd.edu/'>Official UMD menu ↗</a></footer></main>");
+        body.append("</main>");
         respond(x,200,layout+body);
     }
-    static String layout;
+    static String layout,recipePage;
     static void respond(HttpExchange x,int status,String html)throws IOException{
         byte[] b=html.getBytes(StandardCharsets.UTF_8);
         x.getResponseHeaders().set("Content-Type","text/html; charset=utf-8");x.getResponseHeaders().set("Cache-Control","no-store");
@@ -176,9 +295,11 @@ public class PlateNotes {
         demo=Arrays.asList(args).contains("--demo");Files.createDirectories(data);
         reviews.putAll(read(data.resolve(demo?"demo-reviews.properties":"reviews.properties")));
         try(var in=PlateNotes.class.getResourceAsStream("/layout.html")){layout=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
+        try(var in=PlateNotes.class.getResourceAsStream("/recipes.html")){recipePage=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
         int port=Integer.parseInt(System.getenv().getOrDefault("PORT","8080"));
         var server=HttpServer.create(new InetSocketAddress(port),32);
         server.createContext("/",x->{try{handle(x);}catch(Exception e){e.printStackTrace();respond(x,500,"Could not complete request");}});
+        server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
         server.start();System.out.println("Hungry Terps: http://localhost:"+port);
     }
 }

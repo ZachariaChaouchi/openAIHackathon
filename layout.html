@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -43,3 +43,21 @@ footer { margin-top:35px; border-top:3px double var(--rule); padding:15px 0 }
 :focus-visible { outline:3px solid #1f6582; outline-offset:3px }
 @media(max-width:620px){.mast,main{padding-left:18px;padding-right:18px}.napkin{display:none}.mast>span{font-size:9px}.cover{padding-top:6px}fieldset label{padding:6px}}
 </style>
+<style>
+:root{--gold:#ffca28}
+.hall{display:flex;align-items:center;gap:10px}nav a,.filters button,.ideas button{background:white;color:var(--ink);border:1px solid #ccc6bf;font-weight:650}a{color:#9d1027}nav .active,button{background:var(--red);border-color:var(--red);color:white}button:hover,nav a:hover,.row:hover{box-shadow:0 0 0 2px var(--gold)}.controls,.recipebox{background:white;border:1px solid #d9d4cb;border-top:5px solid var(--red);padding:20px;border-radius:10px}.controls{display:flex;align-items:end;justify-content:space-between;gap:14px;flex-wrap:wrap}label{font-weight:650}input[type=search],#query{display:block;width:100%;padding:12px;margin-top:5px;border:1px solid #857e76;border-radius:6px;font:inherit}.filters,.ideas{display:flex;gap:6px;flex-wrap:wrap}.filters button[aria-pressed=true]{background:var(--ink);color:white}.station{background:white;border:1px solid #ddd7cb;padding:20px;margin:14px 0;border-radius:12px}.station h2{margin:0 0 14px}.columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:20px}.group h3{font:750 14px/1.4 Arial;margin:0;padding:8px 12px;background:#ffdf75;border-radius:5px}.group[data-kind=Removed] h3{background:#f4dedf}.group small{color:inherit;float:right}.dish{padding:9px 12px;border-bottom:1px solid #eee}.recipebox button{margin-top:12px}.ideas button{padding:7px 12px}.recipeout{white-space:pre-line}.recipeout h2{margin-top:0}[hidden]{display:none!important}:focus-visible{outline:3px solid #9d1027;outline-offset:3px}
+</style>
+<script>
+addEventListener('DOMContentLoaded',()=>{
+const find=document.querySelector('#find');if(!find)return;
+let filter='All changes';
+function update(){const query=find.value.trim().toLowerCase();let count=0;
+for(const station of document.querySelectorAll('.station')){let visible=false;const match=station.querySelector('h2').textContent.toLowerCase().includes(query);
+for(const group of station.querySelectorAll('.group')){let total=0;
+for(const dish of group.querySelectorAll('.dish')){dish.hidden=!(match||dish.textContent.toLowerCase().includes(query));if(!dish.hidden)total++}
+group.hidden=!total||(filter!=='All changes'&&filter!==group.dataset.kind);if(!group.hidden)visible=true}
+station.hidden=!visible;if(visible)count++}
+document.querySelector('#match').textContent=count+' matching station'+(count===1?'':'s')}
+find.oninput=update;for(const btn of document.querySelectorAll('[data-filter]'))btn.onclick=()=>{filter=btn.dataset.filter;for(const b of document.querySelectorAll('[data-filter]'))b.setAttribute('aria-pressed',String(b===btn));update()};update()
+})
+</script>
