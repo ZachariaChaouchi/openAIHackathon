@@ -9,7 +9,9 @@ RUN mkdir /classes && javac --release 21 -encoding UTF-8 -d /classes *.java && \
     jar --create --file /PlateNotes.jar --main-class PlateNotes -C /classes . \
     layout.html recipes.html 2026-12-05.properties
 
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:21-jre-noble
+RUN apt-get update && apt-get install -y --no-install-recommends libheif-examples libheif-plugin-libde265 && \
+    command -v heif-convert && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /PlateNotes.jar .
 COPY --from=dependencies /driver/*.jar /app/lib/

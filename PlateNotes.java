@@ -904,23 +904,30 @@ public class PlateNotes {
     static byte[] jpegFromHeic(byte[] photo)throws IOException{
         Path dir=Files.createTempDirectory(data,"heic");
         Path in=dir.resolve("in.heic"), out=dir.resolve("out.jpg");
-        Path sips=Files.isExecutable(Path.of("/usr/bin/sips"))?Path.of("/usr/bin/sips"):Path.of("sips");
+        Path sips=Path.of("/usr/bin/sips");
+        List<String> command=Files.isExecutable(sips)
+            ?List.of(sips.toString(),"-s","format","jpeg",in.toString(),"--out",out.toString())
+            :List.of("heif-convert",in.toString(),out.toString());
+        Process process=null;
         try{
             Files.write(in,photo);
-            var proc=new ProcessBuilder(sips.toString(),"-s","format","jpeg",in.toString(),"--out",out.toString())
+            process=new ProcessBuilder(command)
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
-            boolean done=proc.waitFor(20,java.util.concurrent.TimeUnit.SECONDS);
-            if(!done) proc.destroyForcibly();
-            if(!done||proc.exitValue()!=0||!Files.isRegularFile(out)) throw new IOException("heic");
-            byte[] jpeg=Files.readAllBytes(out);
-            if(jpeg.length==0||jpeg.length>PHOTO_LIMIT||!"image/jpeg".equals(imageType(jpeg))) throw new IOException("heic");
+            if(!process.waitFor(20,java.util.concurrent.TimeUnit.SECONDS)||process.exitValue()!=0)
+                throw new IOException("heic");
+            Path jpegFile=Files.isRegularFile(out)?out:dir.resolve("out-1.jpg");
+            if(!Files.isRegularFile(jpegFile)||Files.size(jpegFile)>PHOTO_LIMIT) throw new IOException("heic");
+            byte[] jpeg=Files.readAllBytes(jpegFile);
+            if(!"image/jpeg".equals(imageType(jpeg))) throw new IOException("heic");
             return jpeg;
         }catch(InterruptedException e){
             Thread.currentThread().interrupt();
-            throw new IOException("heic");
+            throw new IOException("heic",e);
         }finally{
-            Files.deleteIfExists(out);
-            Files.deleteIfExists(in);
+            if(process!=null&&process.isAlive()) process.destroyForcibly();
+            try(var files=Files.list(dir)){
+                for(Path file:files.toList()) Files.deleteIfExists(file);
+            }
             Files.deleteIfExists(dir);
         }
     }
@@ -1168,7 +1175,7 @@ public class PlateNotes {
             case "MATCH" -> {}
             case "NONFOOD" -> {photoResult(x,422,null,"Please use a photo of the actual food or drink.",back);return;}
             case "OTHER" -> {photoResult(x,422,null,"This looks like a different dish. Check the menu item or try another photo.",back);return;}
-            case "auth" -> {photoResult(x,503,null,"OpenAI rejected the server key. The app owner can see details in the launcher.",back);return;}
+            case "auth" -> {photoResult(x,503,null,"OpenAI rejected the server key. The app owner can check the server logs.",back);return;}
             case "permission" -> {photoResult(x,503,null,"OpenAI denied access. Ask the app owner to check Responses permissions.",back);return;}
             case "limit" -> {photoResult(x,503,null,"Photo checks reached an API limit. The app owner can check usage and credits.",back);return;}
             case "UNCLEAR" -> {photoResult(x,422,null,"We couldn't see the dish clearly. Try a closer, brighter photo.",back);return;}

@@ -28,7 +28,14 @@ check at `/healthz`. The server listens on the `PORT` supplied by Render.
 | `SUPABASE_JDBC_URL` | Supabase **Session pooler** JDBC URL, such as `jdbc:postgresql://<pooler-host>:5432/postgres` |
 | `SUPABASE_DB_USER` | `hungry_terps_app.<project-ref>` |
 | `SUPABASE_DB_PASSWORD` | The app role password, stored as a secret |
-| `OPENAI_API_KEY` | Optional server secret. Needed for new photo verification and AI recipe research. |
+| `OPENAI_API_KEY` | Optional server secret. Required to review and publish new dish photos. |
+
+To enable image review on Render, open the service’s **Environment** page,
+add `OPENAI_API_KEY` with an OpenAI project key that can call the Responses
+API, and choose **Save and deploy**. Review runs on the Java server before an
+upload can be published. Render builds from GitHub’s `main` branch. With the
+public repository URL configuration, deploy the latest commit from the Render
+dashboard after updating `main`.
 
 The first cloud start imports the bundled `plate-data` snapshot if the
 database is empty. Later starts restore from Supabase without reimporting the
