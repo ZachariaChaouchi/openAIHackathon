@@ -334,6 +334,16 @@ public class PlateNotes {
             if(target.equals(date+"|"+service+"|Chef's Corner|combo-yogurt")&&DailyBrief.yogurtCombo(dishes,service)) return true;
         return Items.customTarget(target);
     }
+    static boolean menuActionsAllowed(){
+        return !LocalDate.parse(date).isAfter(LocalDate.now(ZONE));
+    }
+    static boolean onSelectedMenu(String id){
+        if(Items.isCustom(id)) return Items.customOnMenu(Items.records.get(id));
+        if(id.equals("combo-yogurt")){
+            return List.of("Breakfast","Lunch","Dinner").stream().anyMatch(meal->DailyBrief.yogurtCombo(dishes,meal));
+        }
+        return dishes.stream().anyMatch(dish->dish.id.equals(id));
+    }
     static boolean knownStation(String service,String station){
         if(station==null||station.isBlank()||station.length()>80) return false;
         for(Dish d:dishes) if(servedAt(d,service)&&menuStation(d).equals(station)) return true;
@@ -425,9 +435,16 @@ public class PlateNotes {
         String hall=q.getOrDefault("hall","19");
         if(!halls.containsKey(hall)){respond(x,404,"Unknown dining hall");return;}
         boolean dining=hall.equals("19");
-        if(dining&&x.getRequestMethod().equals("GET")){
-            LocalDate picked=chosenDay(q.get("day"));
-            if(picked!=null&&picked.equals(LocalDate.now(ZONE))){redirect(x,withoutDay(page,q));return;}
+        if(dining){
+            String requestedDay=q.get("day");
+            LocalDate picked=chosenDay(requestedDay);
+            if(x.getRequestMethod().equals("POST")&&requestedDay!=null
+                &&(picked==null||picked.isBefore(earliest())||picked.isAfter(latest()))){
+                respond(x,400,"Choose a valid menu date");return;
+            }
+            if(x.getRequestMethod().equals("GET")&&picked!=null&&picked.equals(LocalDate.now(ZONE))){
+                redirect(x,withoutDay(page,q));return;
+            }
         }
         try(var frame=dining?openDay(q.get("day")):new DayFrame(false)){
         String keep=linkDay.isEmpty()?"":"<input type=hidden name=day value=\""+esc(linkDay)+"\">";
@@ -452,17 +469,17 @@ public class PlateNotes {
             var form=fields(new String(bytes,StandardCharsets.UTF_8));
             selected=form.getOrDefault("dish","");
             if("1".equals(form.getOrDefault("additem",""))){
-                if(!viewingLive){respond(x,400,"Add items on today's menu");return;}
+                if(!menuActionsAllowed()){respond(x,400,"You can add items on today's menu or a past menu");return;}
                 addMenuItem(x,form,user);return;
             }
             if(!form.getOrDefault("report","").isEmpty()){saveReport(x,form,user);return;}
             if("1".equals(form.getOrDefault("here",""))){markHere(x,form,user);return;}
             if("1".equals(form.getOrDefault("removeitem",""))){
-                if(!viewingLive){respond(x,400,"Remove items on today's menu");return;}
+                if(!menuActionsAllowed()){respond(x,400,"You can remove items from today's menu or a past menu");return;}
                 removeMenuItem(x,form,user);return;
             }
             if("1".equals(form.get("edititem"))){
-                if(!viewingLive){respond(x,400,"Edit items on today's menu");return;}
+                if(!menuActionsAllowed()){respond(x,400,"You can edit items on today's menu or a past menu");return;}
                 editMenuItem(x,form,user);return;
             }
             String rating=form.getOrDefault("rating","");
@@ -498,12 +515,13 @@ public class PlateNotes {
 
             String meal=service(q.getOrDefault("meal","Breakfast"));
             mealTabs(body,meal,"/menu");
-            if(dishes.isEmpty()) body.append("<p>No menu is posted for this date.</p>");
+            if(dishes.isEmpty()&&List.of("Breakfast","Lunch","Dinner").stream().allMatch(mealName->Items.customs(mealName).isEmpty()))
+                body.append("<p>No menu is posted for this date.</p>");
             else for(String service:List.of("Breakfast","Lunch","Dinner")){
                 body.append("<div class=meal-panel data-meal=").append(service).append(service.equals(meal)?">":" hidden>");
                 var visibleDishes=new ArrayList<Dish>();
                 dishes.stream().filter(d->servedAt(d,service)).filter(PlateNotes::eatenAlone).forEach(visibleDishes::add);
-                if(viewingLive) for(Dish extra:Items.customs(service)) if(visibleDishes.stream().noneMatch(d->d.id.equals(extra.id))) visibleDishes.add(extra);
+                for(Dish extra:Items.customs(service)) if(visibleDishes.stream().noneMatch(d->d.id.equals(extra.id))) visibleDishes.add(extra);
                 renderPlates(body,visibleDishes,user,withDay("/menu?meal="+enc(service)),service);
                 if(visibleDishes.isEmpty()) body.append("<p>No plates match this meal.</p>");
                 body.append("</div>");
@@ -697,7 +715,7 @@ public class PlateNotes {
         body.append("<div class=plate-actions>");
         photoForm(body,dish.id,back);
         hereButton(body,dish.id,user);
-        if(viewingLive&&Items.ownsCustom(dish.id,user)){
+        if(menuActionsAllowed()&&Items.ownsCustom(dish.id,user)){
             body.append("<details><summary>Edit item</summary><form method=post action=\"").append(esc(back))
                 .append("\"><input type=hidden name=edititem value=1><input type=hidden name=id value=\"")
                 .append(esc(dish.id)).append("\"><input type=hidden name=back value=\"").append(esc(back))
@@ -872,14 +890,15 @@ public class PlateNotes {
         body.append("</ol></div>");
     }
     static void hereButton(StringBuilder body,String id,String user){
-        if(!viewingLive) return;
+        if(!menuActionsAllowed()) return;
         body.append("<button type=button class=report data-id=\"").append(esc(id)).append("\" aria-haspopup=dialog>Report</button>");
     }
     static void stationHeading(StringBuilder body,String station,String service,String back){
         body.append("<div class=station-head><h2>").append(esc(station)).append("</h2>");
-        if(viewingLive) body.append("<button type=button class=add-item aria-label=\"Add item to ").append(esc(station)).append("\">Add item</button>");
+        boolean editable=menuActionsAllowed();
+        if(editable) body.append("<button type=button class=add-item aria-label=\"Add item to ").append(esc(station)).append("\">Add item</button>");
         body.append("</div>");
-        if(!viewingLive) return;
+        if(!editable) return;
         body.append("<form class=new-item method=post action='").append(esc(back)).append("' hidden><input type=hidden name=additem value=1><input type=hidden name=meal value=\"")
             .append(esc(service)).append("\"><input type=hidden name=station value=\"").append(esc(station)).append("\"><input type=hidden name=back value=\"").append(esc(back)).append("\">");
         body.append("<label>New item <input name=name maxlength=80 required placeholder='Dish name'></label><button>Add</button></form>");
@@ -1284,7 +1303,9 @@ public class PlateNotes {
     static void saveReport(HttpExchange x,Map<String,String> form,String user)throws IOException{
         String id=form.getOrDefault("id","");
         String reason=form.getOrDefault("report","");
-        if(!safeId(id)||!knownItem(id)){json(x,400,"{\"error\":\"Unknown report\"}");return;}
+        if(!menuActionsAllowed()||!safeId(id)||!onSelectedMenu(id)){
+            json(x,400,"{\"error\":\"Item unavailable on this menu\"}");return;
+        }
         try{
             if("clear".equals(reason)) Items.clearReport(id,user);
             else if(reason.matches("images|description|missing")) Items.saveReport(id,user,reason);
@@ -1295,7 +1316,9 @@ public class PlateNotes {
     }
     static void markHere(HttpExchange x,Map<String,String> form,String user)throws IOException{
         String id=form.getOrDefault("id","");
-        if(!safeId(id)||!knownItem(id)){json(x,400,"{\"error\":\"Unknown item\"}");return;}
+        if(!menuActionsAllowed()||!safeId(id)||!onSelectedMenu(id)){
+            json(x,400,"{\"error\":\"Item unavailable on this menu\"}");return;
+        }
         boolean on;
         try{on=Items.toggleHere(id,user);}
         catch(IOException e){json(x,500,"{\"error\":\"Could not save that report\"}");return;}
@@ -1373,7 +1396,7 @@ public class PlateNotes {
         record Photo(String id,String user,String time,String type,String status) {}
         record Review(String day,String meal,String station,String user,String rating,String time) {}
         static final class Rec {
-            String name="", station="", image="", meal="", user="";
+            String name="", station="", image="", meal="", user="", menuDay="";
             boolean custom;
             final Set<String> seen=new TreeSet<>();
             boolean dirty;
@@ -1413,6 +1436,7 @@ public class PlateNotes {
             rec.meal=stored.getProperty("meal","");
             rec.user=stored.getProperty("user","");
             rec.custom="1".equals(stored.getProperty("custom",""));
+            rec.menuDay=stored.getProperty("menuDay","");
             for(String day:stored.getProperty("seen","").split(",")) if(!day.isBlank()) rec.seen.add(day);
         }
         static void loadPhotos(String id,Path itemDir)throws IOException{
@@ -1469,6 +1493,7 @@ public class PlateNotes {
             stored.setProperty("meal",rec.meal);
             stored.setProperty("user",rec.user);
             stored.setProperty("custom",rec.custom?"1":"0");
+            if(!rec.menuDay.isBlank()) stored.setProperty("menuDay",rec.menuDay);
             stored.setProperty("seen",String.join(",",rec.seen));
             Files.createDirectories(dir(id));
             PlateNotes.save(stored,dir(id).resolve("record.properties"));
@@ -1579,9 +1604,12 @@ public class PlateNotes {
             return true;
         }
         static boolean isCustom(String id){var rec=records.get(id);return rec!=null&&rec.custom;}
+        static boolean customOnMenu(Rec rec){
+            return rec.custom&&(rec.menuDay.isBlank()?viewingLive||rec.seen.contains(date):rec.menuDay.equals(date));
+        }
         static boolean ownsCustom(String id,String user){
             var rec=records.get(id);
-            return rec!=null&&rec.custom&&!rec.user.isBlank()&&rec.user.equals(user);
+            return rec!=null&&customOnMenu(rec)&&!rec.user.isBlank()&&rec.user.equals(user);
         }
         static void renameCustom(String id,String name)throws IOException{
             var rec=records.get(id);
@@ -1596,7 +1624,7 @@ public class PlateNotes {
             if(parts.length<4||!date.equals(parts[0])) return false;
             String id=parts[parts.length-1];
             var rec=records.get(id);
-            if(rec==null||!rec.custom) return false;
+            if(rec==null||!customOnMenu(rec)) return false;
             String station=String.join("|",Arrays.asList(parts).subList(2,parts.length-1));
             return rec.meal.equals(parts[1])&&rec.station.equals(station);
         }
@@ -1604,7 +1632,7 @@ public class PlateNotes {
             var list=new ArrayList<Dish>();
             for(var entry:records.entrySet()){
                 var rec=entry.getValue();
-                if(!rec.custom||!service.equals(rec.meal)||rec.name.isBlank()||rec.station.isBlank()) continue;
+                if(!customOnMenu(rec)||!service.equals(rec.meal)||rec.name.isBlank()||rec.station.isBlank()) continue;
                 list.add(new Dish(rec.meal,rec.station,entry.getKey(),rec.name));
             }
             return list;
@@ -1614,7 +1642,8 @@ public class PlateNotes {
             do{id="c"+UUID.randomUUID().toString().replace("-","").substring(0,12);}while(records.containsKey(id)||!safeId(id));
             var rec=new Rec();
             rec.name=name;rec.station=station;rec.image=artKind(name);rec.meal=service;rec.user=user==null?"":user;rec.custom=true;
-            if(date!=null&&!date.isBlank()) rec.seen.add(date);
+            if(!viewingLive) rec.menuDay=date;
+            if(!date.isBlank()) rec.seen.add(date);
             writeRecord(id,rec);
             records.put(id,rec);
             return new Dish(service,station,id,name);
