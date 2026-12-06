@@ -1,4 +1,10 @@
 # Hungry Terps
+
+<p align="center">
+  <strong>This is the link. A server is actively running the app.</strong><br><br>
+  <a href="https://hungry-terps.onrender.com/?meal=Dinner&day=2026-12-05"><strong>https://hungry-terps.onrender.com/?meal=Dinner&day=2026-12-05</strong></a>
+</p>
+
 Requires Java 21. Double-click Start.cmd on Windows, or run java -jar PlateNotes.jar and open http://localhost:8080. Keep the process running. On a trusted shared network a second device can open http://HOST-LAN-IP:8080 if the host firewall permits it. For cloud hosting, see the Supabase and Render setup below.
 
 Default mode uses UMD location 19 for Yahentamitsi, requests the College Park date, parses meal sections, station headings and official recipe links, and keeps a same-day cache. Repeat requests refresh after 30 minutes. If the source is unavailable the app reports this. For an offline demonstration run java -jar PlateNotes.jar --demo. Sample dishes and reviews are isolated from live data.
