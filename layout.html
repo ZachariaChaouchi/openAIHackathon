@@ -25,6 +25,9 @@ h1 { font-size:clamp(38px,7vw,76px); letter-spacing:-.055em; margin:10px 0 8px; 
 aside { font-size:14px; border-left:3px solid #c79936; padding:5px 12px; margin:12px 0; color:#695a43 }
 nav { display:flex; flex-wrap:wrap; gap:8px; margin:18px 0 30px }
 nav a,button { padding:9px 20px; text-decoration:none; font-weight:bold; border:1px solid var(--rule); border-radius:4px }
+nav[aria-label="Choose meal"] a { display:flex; flex-direction:column; align-items:center; gap:2px; min-width:108px; text-align:center }
+nav[aria-label="Choose meal"] small { letter-spacing:0; font-weight:600; color:#5f554a }
+nav[aria-label="Choose meal"] a.active small { color:#ffe7a3 }
 .active,button { color:white; background:var(--red); border-color:var(--red) }
 h2 { color:var(--red); font-size:28px; margin:28px 0 4px; font-style:italic }
 .row { display:flex; justify-content:space-between; align-items:center; gap:16px; min-height:54px; border-bottom:1px dotted var(--rule); text-decoration:none; color:inherit; padding:10px 3px }
@@ -56,6 +59,7 @@ footer { margin-top:35px; border-top:3px double var(--rule); padding:15px 0 }
 .hall{display:flex;align-items:center;gap:10px}nav a,.filters button,.ideas button{background:white;color:var(--ink);border:1px solid #ccc6bf;font-weight:650}a{color:#9d1027}nav .active,button{background:var(--red);border-color:var(--red);color:white}button:hover,nav a:hover,.row:hover{box-shadow:0 0 0 2px var(--gold)}.controls,.recipebox{background:white;border:1px solid #d9d4cb;border-top:5px solid var(--red);padding:20px;border-radius:10px}.controls{display:flex;align-items:end;justify-content:space-between;gap:14px;flex-wrap:wrap}label{font-weight:650}input[type=search],#query{display:block;width:100%;padding:12px;margin-top:5px;border:1px solid #857e76;border-radius:6px;font:inherit}.filters,.ideas{display:flex;gap:6px;flex-wrap:wrap}.filters button[aria-pressed=true]{background:var(--ink);color:white}.station{background:white;border:1px solid #ddd7cb;padding:20px;margin:14px 0;border-radius:12px}.station h2{margin:0 0 14px}.columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:20px}.group h3{font:750 14px/1.4 Arial;margin:0;padding:8px 12px;background:#ffdf75;border-radius:5px}.group[data-kind=Removed] h3{background:#f4dedf}.group small{color:inherit;float:right}.dish{padding:9px 12px;border-bottom:1px solid #eee}.recipebox button{margin-top:12px}.ideas button{padding:7px 12px}.recipeout{white-space:pre-line}.recipeout h2{margin-top:0}[hidden]{display:none!important}:focus-visible{outline:3px solid #9d1027;outline-offset:3px}
 </style>
 <script>
+document.documentElement.classList.add('js');
 addEventListener('DOMContentLoaded',()=>{
 const find=document.querySelector('#find');if(!find)return;
 let filter='All changes';
@@ -68,24 +72,687 @@ station.hidden=!visible;if(visible)count++}
 document.querySelector('#match').textContent=count+' matching station'+(count===1?'':'s')}
 find.oninput=update;for(const btn of document.querySelectorAll('[data-filter]'))btn.onclick=()=>{filter=btn.dataset.filter;for(const b of document.querySelectorAll('[data-filter]'))b.setAttribute('aria-pressed',String(b===btn));update()};update()
 })
+addEventListener('submit',async e=>{
+const form=e.target;
+if(!(form instanceof HTMLFormElement)||!form.closest('article.plate')||form.classList.contains('photo'))return;
+e.preventDefault();
+const button=form.querySelector('button');
+if(button)button.disabled=true;
+const data=new URLSearchParams(new FormData(form));
+data.set('partial','1');
+try{
+const res=await fetch(form.action,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:data});
+if(!res.ok)throw new Error('save');
+const info=await res.json();
+const id=String(data.get('dish')).split('|').pop();
+for(const input of document.querySelectorAll('article.plate input[name=dish]')){
+if(input.value.split('|').pop()!==id)continue;
+const card=input.closest('article.plate');
+const stars=card.querySelector('.stars');
+if(stars)stars.textContent=info.stars;
+const summary=card.querySelector('.rate summary');
+if(summary)summary.textContent=info.mine?'Your rating '+info.mine:'Rate';
+for(const radio of card.querySelectorAll('input[name=rating]'))radio.checked=radio.value===info.mine;
+if(Array.isArray(info.lines)){
+const record=plateRecord(card);
+const list=record.querySelector('ul');
+list.replaceChildren();
+for(const line of info.lines){const item=document.createElement('li');item.textContent=line;list.appendChild(item)}
+syncRecordSummary(card);
+}
+}
+const details=form.closest('details');
+if(details)details.open=false;
+const summary=form.closest('article.plate').querySelector('.rate summary');
+if(summary)summary.focus({preventScroll:true});
+}finally{if(button)button.disabled=false}
+})
+function photoNote(form){
+const shot=form.closest('.shot');
+if(!shot)return null;
+let note=shot.querySelector('.photo-note');
+if(!note){note=document.createElement('p');note.className='photo-note';note.setAttribute('role','status');shot.appendChild(note)}
+return note;
+}
+function setPhotoNote(form,text,bad){
+const note=photoNote(form);
+if(!note)return;
+note.classList.toggle('bad',!!bad);
+note.textContent=text||'';
+}
+function recordSummary(photos,reviews){
+const bits=[];
+if(photos)bits.push(photos+' photo'+(photos===1?'':'s'));
+if(reviews)bits.push(reviews+' rating'+(reviews===1?'':'s'));
+return bits.join(' · ');
+}
+function plateRecord(card){
+let record=card.querySelector('.record');
+if(!record){
+record=document.createElement('details');
+record.className='record';
+record.innerHTML='<summary></summary><div class=record-photos></div><ul></ul>';
+card.appendChild(record);
+}
+if(!record.querySelector('.record-photos'))record.insertAdjacentHTML('beforeend','<div class=record-photos></div>');
+if(!record.querySelector('ul'))record.insertAdjacentHTML('beforeend','<ul></ul>');
+return record;
+}
+function syncRecordSummary(card){
+const record=card.querySelector('.record');
+if(!record)return;
+const summary=record.querySelector('summary');
+const photos=record.querySelectorAll('.record-photo').length;
+const reviews=record.querySelectorAll('li').length;
+if(!photos&&!reviews){record.remove();return}
+if(summary)summary.textContent=recordSummary(photos,reviews);
+}
+async function uploadPhoto(form,file){
+const input=form.querySelector('input[type=file]');
+if(form.dataset.uploading==='1')return;
+if(!file&&(form.dataset.editing==='1'||!input?.files?.length))return;
+form.dataset.uploading='1';
+setPhotoNote(form,'Uploading photo…');
+try{
+const data=new FormData(form);
+if(file)data.set('photo',file,'photo.jpg');
+const res=await fetch(form.action,{method:'POST',body:data,headers:{Accept:'application/json'}});
+const info=await res.json().catch(()=>({}));
+if(!res.ok||!info.picture)throw new Error(info.error||'Could not save that photo');
+const id=String(new FormData(form).get('id'));
+for(const img of document.querySelectorAll('img[data-id]'))if(img.dataset.id===id){
+img.src=info.picture;
+const card=img.closest('article.plate');
+if(!card)continue;
+const record=plateRecord(card);
+const row=document.createElement('div');
+row.className='record-photo';
+const shot=document.createElement('img');
+shot.alt='';
+shot.src=info.picture;
+const who=document.createElement('span');
+who.textContent='You · just now';
+row.append(shot,who);
+record.querySelector('.record-photos').prepend(row);
+if(card===form.closest('article.plate'))record.open=true;
+syncRecordSummary(card);
+}
+for(const other of document.querySelectorAll('form.photo'))if(String(new FormData(other).get('id'))===id){
+const label=other.querySelector('label');
+if(label?.firstChild)label.firstChild.textContent='Edit photo';
+const edit=other.querySelector('.edit-photo');
+if(edit)edit.textContent='Edit photo'}
+setPhotoNote(form,'');
+}catch(err){setPhotoNote(form,err.message||'Could not save that photo',true)}
+finally{delete form.dataset.uploading;if(input)input.value=''}
+}
+const photoEditor=(()=>{
+let dialog,stage,canvas,session,img,crop,drag,pinch;
+let rotation=0,zoom=1,panX=0,panY=0,brightness=100,contrast=100,saturation=100,aspectW=3,aspectH=2;
+let editGen=0,loadToken=0,lastW=0,lastH=0,activeForm=null;
+const pointers=new Map();
+function clamp(n,min,max){return Math.min(max,Math.max(min,n))}
+function stageW(){return stage?.clientWidth||0}
+function stageH(){return stage?.clientHeight||0}
+function oriented(){
+const w=img.naturalWidth||img.width,h=img.naturalHeight||img.height;
+return rotation%180?{w:h,h:w}:{w,h};
+}
+function fitScale(){
+const o=oriented();
+const w=stageW(),h=stageH();
+if(!o.w||!o.h||!w||!h)return 1;
+return Math.min(w/o.w,h/o.h);
+}
+function imageRect(){
+const o=oriented(),sc=fitScale()*zoom,w=o.w*sc,h=o.h*sc;
+return {x:(stageW()-w)/2+panX,y:(stageH()-h)/2+panY,w,h};
+}
+function filterOf(){return `brightness(${brightness}%) contrast(${contrast}%) saturate(${saturation}%)`}
+function drawOriented(ctx,x,y,w,h){
+ctx.save();
+ctx.translate(x+w/2,y+h/2);
+ctx.rotate(rotation*Math.PI/180);
+if(rotation%180===0)ctx.drawImage(img,-w/2,-h/2,w,h);
+else ctx.drawImage(img,-h/2,-w/2,h,w);
+ctx.restore();
+}
+function clampPan(){
+if(!crop)return;
+const o=oriented(),sc=fitScale()*zoom,dw=o.w*sc,dh=o.h*sc,sw=stageW(),sh=stageH();
+let ix=(sw-dw)/2+panX,iy=(sh-dh)/2+panY;
+if(dw>=crop.w)ix=clamp(ix,crop.x+crop.w-dw,crop.x);
+if(dh>=crop.h)iy=clamp(iy,crop.y+crop.h-dh,crop.y);
+panX=ix-(sw-dw)/2;panY=iy-(sh-dh)/2;
+}
+function clampCrop(){
+if(!crop)return;
+const im=imageRect(),ratio=aspectW/aspectH,pad=1;
+const left=Math.max(im.x,pad),top=Math.max(im.y,pad);
+const right=Math.min(im.x+im.w,stageW()-pad),bottom=Math.min(im.y+im.h,stageH()-pad);
+const availW=Math.max(1,right-left),availH=Math.max(1,bottom-top);
+let w=Math.min(crop.w,availW),h=w/ratio;
+if(h>availH){h=availH;w=h*ratio}
+const cx=crop.x+crop.w/2,cy=crop.y+crop.h/2;
+crop={x:clamp(cx-w/2,left,Math.max(left,right-w)),y:clamp(cy-h/2,top,Math.max(top,bottom-h)),w,h};
+}
+function resetCrop(){
+zoom=1;panX=0;panY=0;
+const im=imageRect(),ratio=aspectW/aspectH;
+let w=im.w*0.9,h=w/ratio;
+if(h>im.h*0.9){h=im.h*0.9;w=h*ratio}
+crop={x:im.x+(im.w-w)/2,y:im.y+(im.h-h)/2,w,h};
+}
+function layoutCanvas(){
+const w=stageW(),h=stageH(),prevW=lastW,prevH=lastH;
+const dpr=Math.min(2,devicePixelRatio||1);
+canvas.width=Math.max(1,Math.round(w*dpr));
+canvas.height=Math.max(1,Math.round(h*dpr));
+if(crop&&prevW>1&&prevH>1&&w>1&&h>1&&(prevW!==w||prevH!==h)){
+const sx=w/prevW,sy=h/prevH,cx=(crop.x+crop.w/2)*sx,cy=(crop.y+crop.h/2)*sy;
+const nw=crop.w*sx,nh=nw/(aspectW/aspectH);
+crop={x:cx-nw/2,y:cy-nh/2,w:nw,h:nh};
+panX*=sx;panY*=sy;
+clampCrop();clampPan();
+}
+lastW=w;lastH=h;
+}
+function syncReadout(key){
+const out=dialog.querySelector(`output[data-for="${key}"]`);
+if(!out)return;
+const val=key==='zoom'?zoom:key==='brightness'?brightness:key==='contrast'?contrast:saturation;
+out.textContent=key==='zoom'?`${val.toFixed(1)}×`:`${Math.round(val)}%`;
+}
+function syncControls(){
+for(const input of dialog.querySelectorAll('input[data-key]')){
+const key=input.dataset.key;
+input.value=String(key==='zoom'?zoom:key==='brightness'?brightness:key==='contrast'?contrast:saturation);
+syncReadout(key);
+}
+for(const button of dialog.querySelectorAll('[data-aspect]')){
+const [aw,ah]=button.dataset.aspect.split('x').map(Number);
+button.setAttribute('aria-pressed',String(aw===aspectW&&ah===aspectH));
+}
+const save=dialog.querySelector('[data-act=save]');
+if(save){save.disabled=false;save.textContent='Use photo'}
+}
+function draw(){
+if(!img||!crop)return;
+const w=stageW(),h=stageH();
+if(w<2||h<2)return;
+const ctx=canvas.getContext('2d');
+ctx.setTransform(canvas.width/w,0,0,canvas.height/h,0,0);
+ctx.clearRect(0,0,w,h);
+ctx.fillStyle='#241f1b';
+ctx.fillRect(0,0,w,h);
+const im=imageRect();
+ctx.save();
+ctx.beginPath();ctx.rect(im.x,im.y,im.w,im.h);ctx.clip();
+ctx.fillStyle='#fff';ctx.fillRect(im.x,im.y,im.w,im.h);
+ctx.filter=filterOf();
+ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
+drawOriented(ctx,im.x,im.y,im.w,im.h);
+ctx.restore();
+ctx.filter='none';
+ctx.fillStyle='rgba(20,16,12,.58)';
+ctx.beginPath();ctx.rect(0,0,w,h);ctx.rect(crop.x,crop.y,crop.w,crop.h);ctx.fill('evenodd');
+ctx.save();
+ctx.beginPath();ctx.rect(crop.x,crop.y,crop.w,crop.h);ctx.clip();
+ctx.strokeStyle='rgba(255,253,246,.5)';ctx.lineWidth=1;
+for(let i=1;i<3;i++){
+ctx.beginPath();ctx.moveTo(crop.x+crop.w*i/3,crop.y);ctx.lineTo(crop.x+crop.w*i/3,crop.y+crop.h);ctx.stroke();
+ctx.beginPath();ctx.moveTo(crop.x,crop.y+crop.h*i/3);ctx.lineTo(crop.x+crop.w,crop.y+crop.h*i/3);ctx.stroke();
+}
+ctx.restore();
+ctx.strokeStyle='#fffdf6';ctx.lineWidth=2;
+ctx.strokeRect(crop.x+1,crop.y+1,Math.max(0,crop.w-2),Math.max(0,crop.h-2));
+ctx.lineCap='square';ctx.lineWidth=3;
+const len=16,marks=[[crop.x,crop.y,1,1],[crop.x+crop.w,crop.y,-1,1],[crop.x,crop.y+crop.h,1,-1],[crop.x+crop.w,crop.y+crop.h,-1,-1]];
+for(const [x,y,sx,sy] of marks){ctx.beginPath();ctx.moveTo(x,y+sy*len);ctx.lineTo(x,y);ctx.lineTo(x+sx*len,y);ctx.stroke()}
+}
+function setZoom(next){
+if(!crop)return;
+next=clamp(next,1,4);
+const cx=crop.x+crop.w/2,cy=crop.y+crop.h/2,before=imageRect();
+const u=before.w?(cx-before.x)/before.w:.5,v=before.h?(cy-before.y)/before.h:.5;
+zoom=next;
+const o=oriented(),sc=fitScale()*zoom,dw=o.w*sc,dh=o.h*sc;
+panX=cx-u*dw-(stageW()-dw)/2;panY=cy-v*dh-(stageH()-dh)/2;
+clampPan();clampCrop();
+const input=dialog.querySelector('input[data-key=zoom]');
+if(input)input.value=String(zoom);
+syncReadout('zoom');
+draw();
+}
+function panBy(dx,dy){panX+=dx;panY+=dy;clampPan()}
+function hitTest(px,py){
+const coarse=matchMedia('(pointer: coarse)').matches,corner=coarse?36:22,edge=coarse?22:14,c=crop;
+const near=(x,y)=>Math.abs(px-x)<=corner&&Math.abs(py-y)<=corner;
+if(near(c.x,c.y))return 'nw';
+if(near(c.x+c.w,c.y))return 'ne';
+if(near(c.x,c.y+c.h))return 'sw';
+if(near(c.x+c.w,c.y+c.h))return 'se';
+const onEdge=(Math.abs(px-c.x)<=edge||Math.abs(px-(c.x+c.w))<=edge||Math.abs(py-c.y)<=edge||Math.abs(py-(c.y+c.h))<=edge);
+const inside=px>=c.x-edge&&px<=c.x+c.w+edge&&py>=c.y-edge&&py<=c.y+c.h+edge;
+return onEdge&&inside?'move':'pan';
+}
+function cursorFor(mode){
+if(mode==='nw'||mode==='se')return 'nwse-resize';
+if(mode==='ne'||mode==='sw')return 'nesw-resize';
+if(mode==='move')return 'move';
+return 'grab';
+}
+function anchorFor(mode,rect){
+if(mode==='nw')return {x:rect.x+rect.w,y:rect.y+rect.h};
+if(mode==='ne')return {x:rect.x,y:rect.y+rect.h};
+if(mode==='sw')return {x:rect.x+rect.w,y:rect.y};
+if(mode==='se')return {x:rect.x,y:rect.y};
+return null;
+}
+function resizeFromAnchor(mode,anchor,px,py){
+const ratio=aspectW/aspectH,min=72;
+let w=Math.abs(px-anchor.x),h=Math.abs(py-anchor.y);
+if(!w&&!h)return;
+if(h<1||w/h>ratio)h=w/ratio;else w=h*ratio;
+w=Math.max(min,w);h=w/ratio;
+if(h<min){h=min;w=h*ratio}
+const west=mode==='nw'||mode==='sw',north=mode==='nw'||mode==='ne';
+const im=imageRect(),pad=1;
+const left=Math.max(im.x,pad),top=Math.max(im.y,pad);
+const right=Math.min(im.x+im.w,stageW()-pad),bottom=Math.min(im.y+im.h,stageH()-pad);
+const maxW=west?anchor.x-left:right-anchor.x,maxH=north?anchor.y-top:bottom-anchor.y;
+if(maxW<min||maxH<min)return;
+if(w>maxW){w=maxW;h=w/ratio}
+if(h>maxH){h=maxH;w=h*ratio}
+if(w<min||h<min||w>maxW+0.5||h>maxH+0.5)return;
+crop={x:west?anchor.x-w:anchor.x,y:north?anchor.y-h:anchor.y,w,h};
+}
+function setEditorError(text){
+const el=dialog.querySelector('.photo-editor-error');
+if(el)el.textContent=text||'';
+}
+function renderExport(maxEdge,quality){
+if(!crop||crop.w<2||crop.h<2)return Promise.reject(new Error('Could not prepare that photo'));
+const im=imageRect(),o=oriented();
+if(!im.w||!im.h)return Promise.reject(new Error('Could not prepare that photo'));
+const srcW=crop.w/im.w*o.w;
+let outW=Math.max(1,Math.round(Math.min(maxEdge,Math.max(srcW,crop.w*2))));
+let outH=Math.max(1,Math.round(outW*crop.h/crop.w));
+if(outH>maxEdge){outH=maxEdge;outW=Math.max(1,Math.round(outH*crop.w/crop.h))}
+const out=document.createElement('canvas');
+out.width=outW;out.height=outH;
+const ctx=out.getContext('2d'),k=outW/crop.w;
+ctx.fillStyle='#fff';ctx.fillRect(0,0,outW,outH);
+ctx.filter=filterOf();
+ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
+drawOriented(ctx,(im.x-crop.x)*k,(im.y-crop.y)*k,im.w*k,im.h*k);
+return new Promise((resolve,reject)=>out.toBlob(blob=>blob?resolve(blob):reject(new Error('Could not prepare that photo')),'image/jpeg',quality));
+}
+async function exportJpeg(){
+let blob=await renderExport(1800,0.92);
+if(blob.size>7500000)blob=await renderExport(1200,0.8);
+if(blob.size>8*1024*1024)throw new Error('Photo must be 8 MB or smaller');
+return blob;
+}
+function closeEditor(clearFile){
+editGen++;
+const form=session?.form;
+session=null;drag=null;pinch=null;pointers.clear();lastW=0;lastH=0;
+if(dialog?.open)dialog.close();
+if(form&&activeForm===form)activeForm=null;
+if(!form)return;
+delete form.dataset.editing;
+if(clearFile){
+const input=form.querySelector('input[type=file]');
+if(input)input.value='';
+setPhotoNote(form,'');
+}
+}
+async function commitEditor(){
+if(!session||session.busy)return;
+session.busy=true;
+const gen=editGen,form=session.form,button=dialog.querySelector('[data-act=save]');
+if(button){button.disabled=true;button.textContent='Preparing…'}
+setEditorError('');
+try{
+const blob=await exportJpeg();
+if(gen!==editGen)return;
+const file=new File([blob],'photo.jpg',{type:'image/jpeg'});
+closeEditor(false);
+await uploadPhoto(form,file);
+}catch(err){
+setEditorError(err.message||'Could not prepare that photo');
+if(session)session.busy=false;
+if(button){button.disabled=false;button.textContent='Use photo'}
+}
+}
+function setAspect(aw,ah){
+aspectW=aw;aspectH=ah;
+const ratio=aw/ah,cx=crop.x+crop.w/2,cy=crop.y+crop.h/2,w=crop.w,h=w/ratio;
+crop={x:cx-w/2,y:cy-h/2,w,h};
+clampCrop();syncControls();draw();
+}
+function rotatePhoto(){rotation=(rotation+90)%360;resetCrop();syncControls();draw()}
+function resetAll(){
+rotation=0;brightness=100;contrast=100;saturation=100;aspectW=3;aspectH=2;
+layoutCanvas();resetCrop();syncControls();draw();
+}
+function reveal(){
+if(!dialog?.open||!session)return;
+layoutCanvas();
+if(stageW()<2||stageH()<2){requestAnimationFrame(reveal);return}
+resetCrop();syncControls();draw();canvas.focus();
+}
+function showEditor(image,form){
+img=image;session={form,busy:false};
+rotation=0;brightness=100;contrast=100;saturation=100;aspectW=3;aspectH=2;zoom=1;panX=0;panY=0;crop=null;
+setEditorError('');
+if(!dialog.open)dialog.showModal();
+requestAnimationFrame(reveal);
+}
+function ensureDialog(){
+if(dialog)return;
+dialog=document.createElement('dialog');
+dialog.className='photo-editor';
+dialog.setAttribute('aria-labelledby','photo-editor-title');
+dialog.innerHTML=`<div class=photo-editor-card>
+<div class=photo-editor-bar><h2 id=photo-editor-title>Edit photo</h2><button type=button data-act=cancel aria-label=Close>×</button></div>
+<div class=photo-stage><canvas tabindex=0 aria-label="Crop preview. Drag the photo to reposition it. Drag the corners to crop. Arrow keys nudge the photo."></canvas></div>
+<p class=photo-hint id=photo-editor-hint>Drag the photo to reposition it. Drag the frame or corners to crop. Scroll or pinch to zoom.</p>
+<p class=photo-kicker>Crop</p>
+<div class=photo-aspect role=group aria-label="Crop shape">
+<button type=button data-aspect=3x2 aria-pressed=true>Wide</button>
+<button type=button data-aspect=1x1>Square</button>
+<button type=button data-aspect=3x4>Tall</button>
+<button type=button data-act=rotate>Rotate</button>
+<button type=button data-act=replace>Replace</button>
+</div>
+<p class=photo-kicker>Zoom</p>
+<label class="photo-range photo-range-zoom"><input type=range data-key=zoom aria-label=Zoom min=1 max=4 step=0.01 value=1><output data-for=zoom>1.0×</output></label>
+<p class=photo-kicker>Adjustments</p>
+<label class=photo-range><span>Brightness</span><input type=range data-key=brightness min=40 max=160 step=1 value=100><output data-for=brightness>100%</output></label>
+<label class=photo-range><span>Contrast</span><input type=range data-key=contrast min=40 max=160 step=1 value=100><output data-for=contrast>100%</output></label>
+<label class=photo-range><span>Saturation</span><input type=range data-key=saturation min=0 max=200 step=1 value=100><output data-for=saturation>100%</output></label>
+<p class=photo-editor-error role=alert></p>
+<div class=photo-actions><button type=button class=plain data-act=reset>Reset</button><div class=end><button type=button class=plain data-act=cancel>Cancel</button><button type=button class=primary data-act=save>Use photo</button></div></div>
+</div>`;
+document.body.appendChild(dialog);
+stage=dialog.querySelector('.photo-stage');
+canvas=dialog.querySelector('canvas');
+canvas.addEventListener('pointerdown',e=>{
+if(!session||!crop)return;
+canvas.focus({preventScroll:true});
+try{canvas.setPointerCapture(e.pointerId)}catch(err){}
+pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+if(pointers.size>=2){
+const [a,b]=[...pointers.values()];
+pinch={dist:Math.hypot(a.x-b.x,a.y-b.y)||1,zoom};
+drag=null;return;
+}
+const mode=hitTest(e.offsetX,e.offsetY);
+drag={mode,id:e.pointerId,x:e.offsetX,y:e.offsetY,originX:e.offsetX,originY:e.offsetY,start:{...crop},anchor:anchorFor(mode,crop)};
+canvas.style.cursor=mode==='pan'?'grabbing':cursorFor(mode);
+});
+canvas.addEventListener('pointermove',e=>{
+if(!session||!crop)return;
+if(pointers.has(e.pointerId))pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+if(pointers.size>=2&&pinch){
+const [a,b]=[...pointers.values()];
+setZoom(pinch.zoom*((Math.hypot(a.x-b.x,a.y-b.y)||1)/pinch.dist));
+return;
+}
+if(drag&&drag.id===e.pointerId){
+if(drag.mode==='pan'){panBy(e.offsetX-drag.x,e.offsetY-drag.y);drag.x=e.offsetX;drag.y=e.offsetY}
+else if(drag.mode==='move'){
+crop={x:drag.start.x+(e.offsetX-drag.originX),y:drag.start.y+(e.offsetY-drag.originY),w:drag.start.w,h:drag.start.h};
+const im=imageRect(),pad=1;
+const minX=Math.max(im.x,pad),minY=Math.max(im.y,pad);
+const maxX=Math.min(im.x+im.w,stageW()-pad)-crop.w,maxY=Math.min(im.y+im.h,stageH()-pad)-crop.h;
+crop.x=clamp(crop.x,minX,Math.max(minX,maxX));
+crop.y=clamp(crop.y,minY,Math.max(minY,maxY));
+}else if(drag.anchor)resizeFromAnchor(drag.mode,drag.anchor,e.offsetX,e.offsetY);
+draw();return;
+}
+canvas.style.cursor=cursorFor(hitTest(e.offsetX,e.offsetY));
+});
+const endPointer=e=>{
+pointers.delete(e.pointerId);
+if(drag?.id===e.pointerId)drag=null;
+if(pointers.size<2)pinch=null;
+if(!pointers.size&&canvas)canvas.style.cursor='';
+};
+canvas.addEventListener('pointerup',endPointer);
+canvas.addEventListener('pointercancel',endPointer);
+canvas.addEventListener('wheel',e=>{if(!session)return;e.preventDefault();setZoom(zoom*(e.deltaY<0?1.06:0.94))},{passive:false});
+canvas.addEventListener('keydown',e=>{
+if(!session)return;
+const step=e.shiftKey?24:8,move={ArrowLeft:[-step,0],ArrowRight:[step,0],ArrowUp:[0,-step],ArrowDown:[0,step]}[e.key];
+if(!move)return;
+e.preventDefault();panBy(move[0],move[1]);draw();
+});
+dialog.addEventListener('cancel',e=>{e.preventDefault();closeEditor(true)});
+dialog.addEventListener('click',e=>{
+if(e.target===dialog){closeEditor(true);return}
+const aspect=e.target.closest('[data-aspect]');
+if(aspect){const [aw,ah]=aspect.dataset.aspect.split('x').map(Number);setAspect(aw,ah);return}
+const act=e.target.closest('[data-act]')?.dataset.act;
+if(act==='cancel')closeEditor(true);
+else if(act==='reset')resetAll();
+else if(act==='rotate')rotatePhoto();
+else if(act==='replace'){const input=session?.form?.querySelector('input[type=file]');if(input){input.value='';input.click()}}
+else if(act==='save')commitEditor();
+});
+dialog.addEventListener('input',e=>{
+const key=e.target?.dataset?.key;
+if(!key||!session)return;
+const value=Number(e.target.value);
+if(key==='zoom')setZoom(value);
+else{
+if(key==='brightness')brightness=value;
+else if(key==='contrast')contrast=value;
+else if(key==='saturation')saturation=value;
+syncReadout(key);draw();
+}
+});
+addEventListener('resize',()=>{
+if(!dialog?.open||!session)return;
+layoutCanvas();draw();
+});
+}
+function loadImage(file){
+return new Promise((resolve,reject)=>{
+const url=URL.createObjectURL(file),image=new Image();
+image.onload=()=>{URL.revokeObjectURL(url);image.naturalWidth?resolve(image):reject(new Error('decode'))};
+image.onerror=()=>{URL.revokeObjectURL(url);reject(new Error('decode'))};
+image.src=url;
+});
+}
+async function decodeOnServer(file,form){
+const data=new FormData(form);
+data.set('preview','1');
+data.set('photo',file,file.name||'photo.jpg');
+const res=await fetch(form.action,{method:'POST',body:data,headers:{Accept:'image/jpeg'}});
+const type=res.headers.get('Content-Type')||'';
+if(!res.ok||!type.startsWith('image/')){
+const info=await res.json().catch(()=>({}));
+throw new Error(info.error||'Could not open that photo');
+}
+const blob=await res.blob();
+return loadImage(new File([blob],'photo.jpg',{type:blob.type||'image/jpeg'}));
+}
+return async function open(file,form){
+const token=++loadToken;
+if(activeForm&&activeForm!==form){delete activeForm.dataset.editing;setPhotoNote(activeForm,'')}
+activeForm=form;
+form.dataset.editing='1';
+setPhotoNote(form,'Opening photo…');
+ensureDialog();
+try{
+const image=await loadImage(file).catch(()=>decodeOnServer(file,form));
+if(token!==loadToken)return;
+setPhotoNote(form,'');
+showEditor(image,form);
+}catch(err){
+if(token!==loadToken)return;
+delete form.dataset.editing;
+if(activeForm===form)activeForm=null;
+setPhotoNote(form,err.message||'Could not open that photo',true);
+const input=form.querySelector('input[type=file]');
+if(input)input.value='';
+}
+};
+})();
+function shotHasPhoto(form){
+const img=form.closest('.shot')?.querySelector('img');
+const src=img?.getAttribute('src')||'';
+if(/(?:^|[?&])v=/.test(src))return true;
+const text=form.querySelector('label')?.firstChild?.textContent||'';
+return text==='Edit photo'||text==='Change photo';
+}
+async function editExisting(form){
+const img=form.closest('.shot')?.querySelector('img');
+if(!img)return;
+setPhotoNote(form,'Opening photo…');
+try{
+const res=await fetch(img.getAttribute('src'),{headers:{Accept:'image/*'}});
+const blob=await res.blob();
+const type=(res.headers.get('Content-Type')||blob.type||'').split(';')[0];
+if(!res.ok||!type.startsWith('image/')||type.includes('svg'))throw new Error('Could not open that photo');
+await photoEditor(new File([blob],'photo.jpg',{type}),form);
+}catch(err){setPhotoNote(form,err.message||'Could not open that photo',true)}
+}
+addEventListener('click',e=>{
+if(!e.isTrusted)return;
+const button=e.target.closest?.('form.photo button.edit-photo');
+if(button){
+e.preventDefault();
+const form=button.form||button.closest('form');
+if(shotHasPhoto(form))editExisting(form);
+else form.querySelector('input[type=file]')?.click();
+return;
+}
+const img=e.target.closest?.('.shot img');
+if(!img)return;
+const form=img.closest('.shot')?.querySelector('form.photo');
+if(!form||e.target.closest('form.photo'))return;
+if(shotHasPhoto(form))editExisting(form);
+else form.querySelector('input[type=file]')?.click();
+});
+addEventListener('change',e=>{
+const input=e.target;
+if(!(input instanceof HTMLInputElement)||input.type!=='file'||!input.form?.classList.contains('photo'))return;
+const file=input.files?.[0];
+if(file)photoEditor(file,input.form);
+});
+addEventListener('submit',e=>{
+const form=e.target;
+if(!(form instanceof HTMLFormElement)||!form.classList.contains('photo'))return;
+e.preventDefault();
+uploadPhoto(form);
+});
+addEventListener('click',e=>{
+const link=e.target.closest("nav[aria-label='Choose meal'] a");
+if(!link||!link.dataset.meal)return;
+const panels=document.querySelectorAll('.meal-panel');
+if(!panels.length)return;
+e.preventDefault();
+const meal=link.dataset.meal;
+for(const panel of panels)panel.hidden=panel.dataset.meal!==meal;
+for(const tab of link.parentElement.querySelectorAll('a')){
+const on=tab===link;
+tab.classList.toggle('active',on);
+if(on)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current');
+}
+history.replaceState(null,'',link.getAttribute('href'));
+})
 </script>
 <style>
-.brief-cover { margin-top:24px;padding:26px clamp(18px,4vw,40px);background:#27221f;color:#fffaf0;border-left:8px solid #ffca28;border-radius:4px }
+.brief-cover { margin-top:8px;padding:8px 14px 10px;background:#27221f;color:#fffaf0;border-left:6px solid #ffca28;border-radius:4px }
 .brief-cover small { color:#ffdc70 }
-.brief-cover h1 { margin:.15em 0 0;font-size:clamp(40px,7vw,68px) }
-.brief { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:18px 0 32px }
-.brief article { margin:0;border:1px solid #d9ccbc;border-left:4px solid var(--red);border-radius:4px;padding:20px;background:#fffdf7 }
+.brief-cover h1 { margin:0;font-size:clamp(22px,3.4vw,32px);letter-spacing:-.04em }
+.brief { margin:8px 0 12px }
+.brief article { margin:0;border:1px solid #d9ccbc;border-left:4px solid var(--red);border-radius:4px;padding:8px 10px;background:#fffdf7 }
 .brief article:first-child { background:#fff1c7;border-left-color:#c99000 }
-.brief h2 { margin:0 0 7px;font-size:23px }
-.brief p { margin:0;line-height:1.5 }
-.menu-shift { display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:12px;align-items:start }
-.menu-shift small { display:block;margin:4px 0;color:#67574a }
-.menu-shift>span { margin-top:24px;color:var(--red);font-size:22px;line-height:1 }
-.menu-shift>div:last-child p { font-weight:650 }
-@media(max-width:680px){.brief{grid-template-columns:1fr}}
-.menu-shift p { white-space:pre-line }
-.stable-menu { margin:28px 0;border-top:3px double var(--rule) }
-.stable-grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:12px;margin:14px 0 }
-.stable-grid article { margin:0;padding:15px;background:#fffdf7 }
-.stable-grid h3 { margin:0 0 8px }.stable-grid p { margin:5px 0;font-size:14px }
+.brief h2 { margin:0 0 4px;font-size:18px }
+.brief p { margin:0;line-height:1.35 }
+.station-row,.brief,.stable-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; align-items:start; grid-auto-flow:row }
+.span-1 { grid-column:span 1 } .span-2 { grid-column:span 2 } .span-3 { grid-column:span 3 } .span-4 { grid-column:span 4 } .span-5 { grid-column:span 5 }
+.plate-grid { display:grid; grid-template-columns:repeat(var(--cols,1),minmax(0,1fr)); gap:8px; margin:4px 0 0 }
+.cols-1 { --cols:1 } .cols-2 { --cols:2 } .cols-3 { --cols:3 } .cols-4 { --cols:4 } .cols-5 { --cols:5 }
+.plate { margin:0; padding:8px; min-width:0 }
+.plate-grid, .station-block, .station-row > *, .brief > *, .stable-grid > * { min-width:0 }
+.shot { position:relative; height:84px; overflow:hidden; border-radius:6px; background:#efe6d4; min-width:0 }
+.plate .shot img { display:block; width:100%; height:100%; max-width:100%; object-fit:cover; object-position:center; border-radius:6px }
+.js .shot img { cursor:pointer }
+.shot .photo { position:absolute; left:4px; bottom:4px; z-index:1; width:max-content; max-width:calc(100% - 8px); margin:0; padding:0; border:0; background:transparent; display:flex; gap:4px; align-items:center }
+.shot .photo .upload { position:relative; display:inline-block; overflow:hidden; padding:3px 8px; border:1px solid #ccc6bf; border-radius:4px; background:#fffdf8eb; color:var(--ink); font:bold 12px/1.3 Arial,sans-serif; cursor:pointer }
+.shot .photo input[type=file] { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; font-size:0; cursor:pointer }
+.shot .photo button { margin:0; padding:3px 8px; font-size:12px }
+.shot .photo .edit-photo { display:none }
+.js .shot .photo .upload { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0,0,0,0); border:0; white-space:nowrap }
+.js .shot .photo .edit-photo { display:inline-block; padding:3px 8px; border:1px solid #ccc6bf; border-radius:4px; background:#fffdf8eb; color:var(--ink); font:bold 12px/1.3 Arial,sans-serif }
+.js .shot .photo button:not(.edit-photo) { display:none }
+.shot .photo-note { position:absolute; z-index:2; left:4px; right:4px; top:4px; margin:0; padding:2px 6px; border-radius:4px; background:#fffdf8eb; font-size:12px; color:#5f554a; pointer-events:none }
+.shot .photo-note:empty { display:none }
+.shot .photo-note.bad { color:var(--red) }
+.plate h3 { margin:6px 0 0; font:bold 16px/1.2 var(--serif) }
+.plate .item-meta { margin:2px 0 0; font-size:12px }
+.plate form { margin:8px 0 0; padding:0; border:0; background:transparent }
+.plate fieldset { margin:0 0 8px }
+.plate fieldset label { padding:3px 6px }
+.stars { margin:2px 0 0; font-size:13px; font-weight:700; color:var(--red) }
+.record { margin-top:6px }
+.record summary { cursor:pointer; font-size:12px; font-weight:650; color:#5f554a }
+.record-photos { display:flex; flex-direction:column; gap:6px; margin-top:6px }
+.record-photo { display:flex; gap:8px; align-items:center }
+.record-photo img { width:72px; height:48px; object-fit:cover; border-radius:4px; background:#efe6d4 }
+.record-photo span, .record li { font-size:12px; color:#5f554a }
+.record ul { margin:6px 0 0; padding-left:18px }
+.record li { margin:2px 0 }
+.station-block { margin:0; padding:10px; background:#fffdf7; border:1px solid var(--rule); border-radius:10px }
+.station-block > h2 { margin:0 0 4px; font-size:20px }
+.brief .plate,.stable-grid .plate { padding:6px }
+.brief .plate .shot,.stable-grid .plate .shot { height:64px }
+.brief .plate h3,.stable-grid .plate h3 { font-size:14px }
+.plate .rate { margin-top:6px }
+.plate .rate summary { display:inline-block; cursor:pointer; padding:4px 10px; border-radius:4px; background:var(--red); color:white; font:bold 13px/1.3 Arial,sans-serif; list-style:none }
+.plate .rate summary::-webkit-details-marker { display:none }
+.plate .rate[open] summary { margin-bottom:8px }
+@media(max-width:980px){.station-row,.brief,.stable-grid{grid-template-columns:repeat(3,minmax(0,1fr))}.span-4,.span-5{grid-column:span 3}}
+@media(max-width:680px){.station-row,.brief,.stable-grid{grid-template-columns:1fr}.span-1,.span-2,.span-3,.span-4,.span-5{grid-column:span 1}.plate-grid{grid-template-columns:repeat(auto-fit,minmax(140px,1fr))}}
+.meal-panel[hidden]{display:none!important}
+.stable-menu { margin:12px 0;border-top:3px double var(--rule) }
+.stable-menu > h2 { margin:8px 0 2px;font-size:22px }
+.stable-grid { margin:8px 0 }
+.stable-grid article { margin:0;padding:8px 10px;background:#fffdf7 }
+.stable-grid h3 { margin:0 0 4px;font-size:16px }.stable-grid p { margin:4px 0;font-size:14px }
+.dish-photo { display:block; width:100%; max-height:340px; margin:16px 0 8px; border:1px solid var(--rule); border-radius:12px; background:#fffdf7; object-fit:cover }
+dialog.photo-editor { width:min(640px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); height:fit-content; padding:0; border:0; background:transparent; color:var(--ink); overflow:visible }
+dialog.photo-editor::backdrop { background:rgba(40,37,31,.62) }
+.photo-editor-card { max-height:calc(100dvh - 24px); overflow:auto; border:1px solid var(--rule); border-radius:12px; background:#fffdf6; box-shadow:0 18px 50px #28251f55 }
+.photo-editor-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 14px; background:var(--red); color:#fff6df; border-bottom:4px double var(--paper); position:sticky; top:0; z-index:1 }
+.photo-editor-bar h2 { margin:0; color:#fff6df; font-size:22px; font-style:italic }
+.photo-editor-bar button { background:transparent; color:#fff6df; border:1px solid #fff6df88; padding:2px 10px; font:24px/1 var(--serif); border-radius:4px }
+.photo-stage { height:min(420px,52dvh); min-height:220px; margin:14px 16px 8px; border-radius:10px; overflow:hidden; background:#241f1b; touch-action:none; user-select:none }
+.photo-stage canvas { display:block; width:100%; height:100%; touch-action:none; cursor:grab }
+.photo-hint { margin:0 16px 4px; color:#5f554a; font-size:13px }
+.photo-kicker { margin:12px 16px 6px; font:bold 11px/1.5 'IBM Plex Mono',ui-monospace,monospace; letter-spacing:.09em; text-transform:uppercase; color:#7a6d5c }
+.photo-aspect { display:flex; flex-wrap:wrap; gap:6px; margin:0 16px 4px }
+.photo-editor .photo-aspect button,.photo-editor .photo-actions button.plain { background:#fff; color:var(--ink); border:1px solid #ccc6bf; padding:7px 12px; font-size:14px }
+.photo-editor .photo-aspect button[aria-pressed=true] { background:var(--ink); color:#fff; border-color:var(--ink) }
+.photo-range { display:grid; grid-template-columns:108px 1fr 52px; align-items:center; gap:8px; margin:0 16px 8px; font-size:14px; font-weight:650 }
+.photo-range-zoom { grid-template-columns:1fr 52px }
+.photo-range input { width:100%; margin:0; height:28px }
+.photo-range output { margin:0; text-align:right; font-variant-numeric:tabular-nums; color:#5f554a; font-weight:600 }
+.photo-editor-error { margin:0 16px 8px; color:var(--red); font-size:14px }
+.photo-editor-error:empty { display:none }
+.photo-actions { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:6px 16px 16px }
+.photo-actions .end { display:flex; flex-wrap:wrap; gap:8px }
+.photo-editor .photo-actions button.primary { background:var(--red); color:#fff; border-color:var(--red); padding:8px 14px; font-size:15px }
+.photo-editor button:disabled { opacity:.65; cursor:wait }
+@media(max-width:620px){.photo-stage{height:min(300px,42dvh);min-height:180px}.photo-range{grid-template-columns:92px 1fr 46px}}
+.item-meta,.sample-note { color:#5f554a }
+a.dish { display:block; color:inherit; text-decoration:none }
+a.dish:hover { background:#fff6df }
+.stable-grid a { font-weight:650 }
 </style>

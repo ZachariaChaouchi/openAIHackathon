@@ -18,6 +18,8 @@ public class PlateNotes {
     static final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     static final Path data=Path.of(System.getenv().getOrDefault("DATA_DIR","plate-data"));
     static final Properties reviews=new Properties();
+    static final Properties photos=new Properties();
+    static final int PHOTO_LIMIT=8*1024*1024;
     static List<Dish> dishes=List.of();
     static String date="", updated="", warning="";
     static Instant retry=Instant.MIN;
@@ -94,10 +96,12 @@ public class PlateNotes {
         try{
             var cached=parse(read(cache).getProperty("html",""));
             if(!cached.isEmpty()) return cached;
+        }catch(Exception ignored){}
+        try{
             String html=get(menuUrl(day));
             var menu=parse(html);
             if(!menu.isEmpty()){
-                var saved=new Properties(); saved.setProperty("html",html); save(saved,cache);
+                try{var saved=new Properties(); saved.setProperty("html",html); save(saved,cache);}catch(Exception ignored){}
             }
             return menu;
         }catch(Exception unavailable){return List.of();}
@@ -147,7 +151,7 @@ public class PlateNotes {
     static void changeCards(StringBuilder body,String kind,List<String> names){
         if(names.isEmpty()) return;
         body.append("<div class=group data-kind='").append(kind).append("'><h3>").append(kind).append(" <small>").append(names.size()).append("</small></h3>");
-        for(String name:names)body.append("<div class=dish>").append(esc(name)).append("</div>");
+        for(String name:names) body.append("<div class=dish>").append(esc(name)).append("</div>");
         body.append("</div>");
     }
     static synchronized void refresh(){
@@ -155,7 +159,7 @@ public class PlateNotes {
         if(today.equals(date)&&Instant.now().isBefore(retry))return;
         if(!today.equals(date)){date=today;previous=List.of();notes="";dishes=List.of();updated="";}
         if(demo){
-            dishes=List.of(new Dish("Lunch","Grill","sample1","Grilled chicken sandwich"),new Dish("Lunch","Garden","sample2","Roasted vegetable bowl"),new Dish("Lunch","Grill Sides","sample4","Seasoned fries"),new Dish("Dinner","Grill","sample3","Black bean burger"));
+            dishes=List.of(new Dish("Breakfast","Grill","sample1","Grilled chicken sandwich"),new Dish("Breakfast","Garden","sample2","Roasted vegetable bowl"),new Dish("Breakfast","Grill Sides","sample4","Seasoned fries"),new Dish("Dinner","Grill","sample3","Black bean burger"));
             warning="Sample menu for testing";retry=Instant.now().plusSeconds(300);return;
         }
         loadPrevious(LocalDate.parse(today).minusDays(1));
@@ -164,16 +168,18 @@ public class PlateNotes {
             Properties cached=read(cache);
             String html=cached.getProperty("html","");
             if(!html.isEmpty()&&dishes.isEmpty()){dishes=parse(html);updated=cached.getProperty("time","");}
-            if(dishes.isEmpty()){
-                try(var snapshot=PlateNotes.class.getResourceAsStream("/"+today+".properties")){
-                    if(snapshot!=null){
-                        var bundled=new Properties();
-                        bundled.load(snapshot);
-                        dishes=parse(bundled.getProperty("html",""));
-                        updated=bundled.getProperty("time","");
-                    }
+        }catch(Exception ignored){}
+        if(dishes.isEmpty()){
+            try(var snapshot=PlateNotes.class.getResourceAsStream("/"+today+".properties")){
+                if(snapshot!=null){
+                    var bundled=new Properties();
+                    bundled.load(snapshot);
+                    dishes=parse(bundled.getProperty("html",""));
+                    updated=bundled.getProperty("time","");
                 }
-            }
+            }catch(Exception ignored){}
+        }
+        try{
             String page=get(menuUrl(LocalDate.parse(today)));
             var fresh=parse(page);
             if(fresh.isEmpty())throw new IOException("No dishes found");
@@ -184,13 +190,11 @@ public class PlateNotes {
             warning=dishes.isEmpty()?"Today's menu is unavailable. Try again shortly.":"Showing the last saved menu for today.";
             retry=Instant.now().plusSeconds(120);
         }
-        if(!previous.isEmpty()&&!dishes.isEmpty()){
-            changes=stationChanges();
-            var facts=new StringBuilder();
-            for(var c:changes) facts.append(c.station).append(" | New: ").append(c.added)
-                .append(" | Only yesterday: ").append(c.removed).append("\n");
-            notes=changes.isEmpty()?"":MenuSummary.describe(facts.toString(),data);
-        }else retry=Instant.now().plusSeconds(120);
+        if(!previous.isEmpty()&&!dishes.isEmpty()) changes=stationChanges();
+        else if(dishes.isEmpty()) retry=Instant.now().plusSeconds(120);
+        if(!dishes.isEmpty()) Catalogue.note(dishes,date);
+        if(!previous.isEmpty()) Catalogue.note(previous,LocalDate.parse(date).minusDays(1).toString());
+        try{Catalogue.save();}catch(IOException ignored){}
     }
     static String esc(String s){return s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;");}
     static void filterLink(StringBuilder body,String label,String meal,String type,boolean active){
@@ -205,18 +209,52 @@ public class PlateNotes {
         return "Mains";
     }
     static String key(Dish d){return date+"|"+d.meal+"|"+d.station+"|"+d.id;}
+    static boolean reviewable(String target){
+        if(dishes.stream().anyMatch(d->key(d).equals(target))) return true;
+        for(String service:List.of("Breakfast","Lunch","Dinner"))
+            if(target.equals(date+"|"+service+"|Chef's Corner|combo-yogurt")&&DailyBrief.yogurtCombo(dishes,service)) return true;
+        return false;
+    }
+    static String dishId(String key){var parts=key.split("\\|",-1);return parts.length>=4?parts[3]:"";}
+    record RatingView(String stars,String mine){}
+    record Part(String name,String filename,byte[] data){}
+    static RatingView ratingView(String dishId,String user){
+        var scores=new IntSummaryStatistics();
+        String mine="";
+        for(Items.Review review:Items.reviewsOf(dishId)){
+            if(review.rating.isEmpty()||review.rating.charAt(0)<'1'||review.rating.charAt(0)>'5') continue;
+            scores.accept(review.rating.charAt(0)-'0');
+            if(review.user.equals(user)&&mine.isEmpty()) mine=String.valueOf(review.rating.charAt(0));
+        }
+        String stars=scores.getCount()==0?"No ratings yet":String.format(Locale.US,"★ %.1f · %d",scores.getAverage(),scores.getCount());
+        return new RatingView(stars,mine);
+    }
+    static String jsonEsc(String s){return s.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n").replace("\r","\\r");}
+    static String ratingJson(String dishId,String user){
+        var view=ratingView(dishId,user);
+        var lines=new StringBuilder("[");
+        boolean first=true;
+        for(var review:Items.reviewsOf(dishId)){
+            if(!first) lines.append(',');
+            first=false;
+            lines.append('"').append(jsonEsc(reviewLine(review,user))).append('"');
+        }
+        lines.append(']');
+        return "{\"stars\":\""+jsonEsc(view.stars)+"\",\"mine\":\""+jsonEsc(view.mine)+"\",\"reviews\":"+Items.reviewsOf(dishId).size()+",\"lines\":"+lines+"}";
+    }
     static Map<String,String> fields(String s){
         var map=new HashMap<String,String>();
         for(String pair:s.split("&")){var parts=pair.split("=",2);if(parts.length==2)map.put(parts[0],URLDecoder.decode(parts[1],StandardCharsets.UTF_8));}
         return map;
     }
     static String enc(String s){return URLEncoder.encode(s,StandardCharsets.UTF_8);}
-    static final List<String> pages=List.of("/","/menu","/ingredients","/updates","/recipes");
-    static final List<String> labels=List.of("Home","Full menu","Ingredients","Updates","Create recipes with AI");
+    static final List<String> pages=List.of("/","/menu","/ingredients","/recipes");
+    static final List<String> labels=List.of("Home","Full menu","Ingredients","Create recipes with AI");
     static final Map<String,String> halls=Map.of("19","Yahentamitsi","16","South Campus","51","251 North");
-    static StringBuilder navigation(String page,String hall){
+    static StringBuilder navigation(String page,String hall){return navigation(page,hall,"");}
+    static StringBuilder navigation(String page,String hall,String keep){
         var body=new StringBuilder("<header><div class=mast><a href=/>Hungry Terps<span class=dot>.</span></a><span>COLLEGE PARK, MD</span></div></header><main>");
-        body.append("<form class=hall method=get><label for=hall>Dining hall</label> <select id=hall name=hall onchange='this.form.submit()'>");
+        body.append("<form class=hall method=get>").append(keep).append("<label for=hall>Dining hall</label> <select id=hall name=hall onchange='this.form.submit()'>");
         for(String id:List.of("19","16","51")) body.append("<option value='").append(id)
             .append(id.equals(hall)?"' selected>":"'>").append(halls.get(id)).append("</option>");
         body.append("</select><noscript><button>Switch hall</button></noscript></form><nav aria-label='Pages'>");
@@ -225,17 +263,29 @@ public class PlateNotes {
         return body.append("</nav>");
     }
     static void handle(HttpExchange x)throws Exception{
-        if(x.getRequestURI().getPath().equals("/recipe-research")){
+        String path=x.getRequestURI().getPath();
+        if(path.equals("/recipe-research")){
             RecipeResearch.handle(x);
             return;
         }
-        synchronized(PlateNotes.class){handlePage(x);}
+        if(path.equals("/updates")){
+            x.getResponseHeaders().set("Location","/");
+            x.sendResponseHeaders(302,-1);
+            x.close();
+            return;
+        }
+        synchronized(PlateNotes.class){
+            if(path.equals("/item-image")){serveImage(x);return;}
+            if(path.equals("/catalogue")){Catalogue.serve(x);return;}
+            if(path.equals("/item")){x.getResponseHeaders().set("Location","/menu");x.sendResponseHeaders(302,-1);x.close();return;}
+            handlePage(x);
+        }
     }
     static void handlePage(HttpExchange x)throws Exception{
         String page=x.getRequestURI().getPath();
         if(!pages.contains(page)){respond(x,404,"Page unavailable");return;}
         var q=fields(Objects.toString(x.getRequestURI().getRawQuery(),""));
-        if(page.equals("/")&&(q.containsKey("dish")||q.containsKey("meal")||x.getRequestMethod().equals("POST"))) page="/menu";
+        if(page.equals("/")&&(q.containsKey("dish")||x.getRequestMethod().equals("POST"))) page="/menu";
         String hall=q.getOrDefault("hall","19");
         if(!halls.containsKey(hall)){respond(x,404,"Unknown dining hall");return;}
         StringBuilder body=navigation(page,hall);
@@ -250,73 +300,94 @@ public class PlateNotes {
             respond(x,200,layout+body+"</main>");return;
         }
         refresh();
-        String cookie=Optional.ofNullable(x.getRequestHeaders().getFirst("Cookie")).orElse("");
-        var match=Pattern.compile("(?:^|;\\s*)plate=([a-f0-9-]{36})(?:;|$)").matcher(cookie);
-        String user=match.find()?match.group(1):UUID.randomUUID().toString();
-        x.getResponseHeaders().add("Set-Cookie","plate="+user+"; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000");
+        String user=reviewer(x);
         String selected=q.getOrDefault("dish","");
         if(x.getRequestMethod().equals("POST")){
             byte[] bytes=x.getRequestBody().readNBytes(8193);
             if(bytes.length>8192){respond(x,413,"Review too long");return;}
             var form=fields(new String(bytes,StandardCharsets.UTF_8));
             selected=form.getOrDefault("dish","");
-            String rating=form.getOrDefault("rating",""),note=form.getOrDefault("note","").strip();
+            String rating=form.getOrDefault("rating","");
             String target=selected;
-            if(!rating.matches("[1-5]")||note.length()>500||dishes.stream().noneMatch(d->key(d).equals(target))){respond(x,400,"Invalid review or serving");return;}
-            var next=new Properties();next.putAll(reviews);next.setProperty(selected+"|"+user,rating+note);
+            if(!rating.matches("[1-5]")||!reviewable(target)){respond(x,400,"Invalid review or serving");return;}
+            var next=new Properties();next.putAll(reviews);next.setProperty(selected+"|"+user,rating);
             save(next,data.resolve(demo?"demo-reviews.properties":"reviews.properties"));reviews.putAll(next);
-            x.getResponseHeaders().set("Location","/menu?dish="+enc(selected));x.sendResponseHeaders(303,-1);x.close();return;
+            var rated=selected.split("\\|",-1);
+            if(rated.length>=4) Items.addReview(rated[3],rated[0],rated[1],rated[2],user,rating,true);
+            if("1".equals(form.getOrDefault("partial",""))){
+                byte[] b=ratingJson(dishId(target),user).getBytes(StandardCharsets.UTF_8);
+                x.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");
+                x.getResponseHeaders().set("Cache-Control","no-store");
+                x.sendResponseHeaders(200,b.length);
+                try(var out=x.getResponseBody()){out.write(b);}
+                return;
+            }
+            x.getResponseHeaders().set("Location",safeBack(form.getOrDefault("back","/menu")));x.sendResponseHeaders(303,-1);x.close();return;
         }
         if(!x.getRequestMethod().equals("GET")){respond(x,405,"Method unavailable");return;}
         if(page.equals("/")){
-            DailyBrief.render(body,LocalDate.parse(date),dishes,previous,demo);
-            respond(x,200,layout+body+"</main>");return;
-        }
-        if(page.equals("/updates")){
-            showChanges(body);
+            DailyBrief.render(body,LocalDate.parse(date),dishes,previous,demo,user,q.getOrDefault("meal","Breakfast"));
             respond(x,200,layout+body+"</main>");return;
         }
         if(page.equals("/ingredients")){
             showIngredients(body);
             respond(x,200,layout+body+"</main>");return;
         }
-        Dish chosen=null;
-        for(Dish d:dishes)if(key(d).equals(selected))chosen=d;
-        if(chosen==null){
-            body.append("<section class=cover><small>DINING GUIDE &nbsp;/&nbsp; ").append(date).append("</small><h1>Yahentamitsi</h1><p>Dining hall menu &amp; student reviews</p><div class=napkin aria-hidden=true><i></i></div></section>");
+        {
+            body.append("<section class=cover><small>DINING GUIDE &nbsp;/&nbsp; ").append(date).append("</small><h1>Yahentamitsi</h1><p>Plates served on their own</p><div class=napkin aria-hidden=true><i></i></div></section>");
             if(!warning.isBlank())body.append("<aside>").append(esc(warning)).append("</aside>");
             if(!updated.isBlank())body.append("<small>Updated ").append(Instant.parse(updated).atZone(ZONE).format(DateTimeFormatter.ofPattern("h:mm a z"))).append("</small>");
 
-            var meals=new LinkedHashSet<String>();
-            meals.add("All meals");
-            for(Dish d:dishes) meals.add(d.meal);
-            String meal=q.getOrDefault("meal","All meals");
-            String type=q.getOrDefault("type","All items");
-            body.append("<nav aria-label='Choose meal'>");
-            for(String m:meals) filterLink(body,m,m,type,m.equals(meal));
-            body.append("</nav><nav aria-label='Choose item type'>");
-            for(String t:List.of("All items","Mains","Sides & ingredients")) filterLink(body,t,meal,t,t.equals(type));
-            body.append("</nav>");
-            var visibleDishes=dishes.stream()
-                .filter(d->meal.equals("All meals")||meal.equals(d.meal))
-                .filter(d->type.equals("All items")||type.equals(dishType(d)))
-                .toList();
-            renderMenuStations(body,visibleDishes);
-            if(visibleDishes.isEmpty()) body.append("<p>No items match these filters.</p>");
-        }else{
-            String prefix=key(chosen)+"|",mine=reviews.getProperty(prefix+user,"");
-            body.append("<a href='/menu?meal=").append(enc(chosen.meal)).append("'>← Menu</a><p>").append(esc(chosen.meal+" · "+chosen.station)).append("</p><h1>").append(esc(chosen.name)).append("</h1><form method=post><input type=hidden name=dish value=\"").append(esc(selected)).append("\"><fieldset><legend>Your rating</legend>");
-            for(int n=1;n<=5;n++)body.append("<label><input required type=radio name=rating value=").append(n).append(mine.startsWith(""+n)?" checked":"").append(">").append(n).append("★</label>");
-            body.append("</fieldset><label>Your review (optional)<textarea maxlength=500 name=note>").append(esc(mine.isEmpty()?"":mine.substring(1))).append("</textarea></label><button>Save review</button></form><h2>Student reviews</h2>");
-            int count=0;
-            for(String k:reviews.stringPropertyNames()){
-                var parts=k.split("\\|",-1);
-                if(parts[3].equals(chosen.id)){count++;String v=reviews.getProperty(k);body.append("<article><b>").append(v.charAt(0)).append(" / 5 ★</b> · ").append(esc(parts[0]+" · "+parts[1])).append("<p>").append(esc(v.substring(1))).append("</p></article>");}
+            String meal=service(q.getOrDefault("meal","Breakfast"));
+            mealTabs(body,meal,"/menu");
+            for(String service:List.of("Breakfast","Lunch","Dinner")){
+                body.append("<div class=meal-panel data-meal=").append(service).append(service.equals(meal)?">":" hidden>");
+                var visibleDishes=dishes.stream()
+                    .filter(d->servedAt(d,service))
+                    .filter(PlateNotes::eatenAlone)
+                    .toList();
+                renderPlates(body,visibleDishes,user,"/menu?meal="+enc(service),service);
+                if(visibleDishes.isEmpty()) body.append("<p>No plates match this meal.</p>");
+                body.append("</div>");
             }
-            if(count==0)body.append("<p>Be the first to review this dish.</p>");
         }
         body.append("</main>");
         respond(x,200,layout+body);
+    }
+    static String daypart(String meal){
+        String m=meal.toLowerCase(Locale.ROOT);
+        if(m.contains("breakfast")||m.contains("brunch")) return "Breakfast";
+        if(m.contains("lunch")) return "Lunch";
+        if(m.contains("dinner")) return "Dinner";
+        return "";
+    }
+    static String service(String meal){return "Lunch".equals(meal)||"Dinner".equals(meal)?meal:"Breakfast";}
+    static String serviceHours(String service){
+        return switch(service){
+            case "Lunch" -> "11am–4pm";
+            case "Dinner" -> "4pm–close";
+            default -> "8am–11am";
+        };
+    }
+    static boolean joesGrill(Dish dish){return menuStation(dish).equalsIgnoreCase("Joe's Grill");}
+    static boolean servedAt(Dish dish,String service){
+        String part=daypart(dish.meal);
+        return switch(service){
+            case "Breakfast" -> "Breakfast".equals(part) && !joesGrill(dish);
+            case "Lunch" -> "Lunch".equals(part) || "Breakfast".equals(part);
+            case "Dinner" -> "Dinner".equals(part);
+            default -> false;
+        };
+    }
+    static void mealTabs(StringBuilder body,String selected,String base){
+        body.append("<nav aria-label='Choose meal'>");
+        for(String meal:List.of("Breakfast","Lunch","Dinner")){
+            body.append("<a data-meal=").append(meal);
+            if(meal.equals(selected)) body.append(" class=active aria-current=page");
+            body.append(" href='").append(base).append("?meal=").append(meal).append("'>")
+                .append(meal).append("<small>").append(serviceHours(meal)).append("</small></a>");
+        }
+        body.append("</nav>");
     }
     static String menuStation(Dish dish){
         return dish.station.equals("Good Food GF Sides") ? "Good Food Gluten Free" : dish.station.replaceFirst(" Sides$", "");
@@ -333,11 +404,7 @@ public class PlateNotes {
             for(Dish d:station.getValue()) stationMeals.computeIfAbsent(d.meal,k->new ArrayList<>()).add(d);
             for(var stationMeal:stationMeals.entrySet()){
                 body.append("<div class=station-meal><h3>").append(esc(stationMeal.getKey())).append("</h3>");
-                for(Dish d:stationMeal.getValue()){
-                    var scores=new IntSummaryStatistics();
-                    for(String k:reviews.stringPropertyNames())if(k.split("\\|",-1)[3].equals(d.id))scores.accept(reviews.getProperty(k).charAt(0)-'0');
-                    body.append("<a class=row href='/menu?dish=").append(enc(key(d))).append("'><b>").append(esc(d.name)).append("</b><span>").append(scores.getCount()==0?"Rate dish":String.format(Locale.US,"★ %.1f (%d)",scores.getAverage(),scores.getCount())).append(" ›</span></a>");
-                }
+                for(Dish d:stationMeal.getValue()) body.append("<div class=dish>").append(esc(d.name)).append("</div>");
                 body.append("</div>");
             }
             body.append("</details>");
@@ -353,15 +420,165 @@ public class PlateNotes {
         Map.entry("White bread","(?:pullman )?white bread(?: sliced)?"),
         Map.entry("Wheat or grain bread","(?:pullman )?(?:whole wheat|whole grain|multigrain|wheat) bread(?: sliced)?")
     );
-    static boolean isIngredient(Dish dish){
-        if(dishType(dish).equals("Sides & ingredients")) return true;
-        String name=dish.name.toLowerCase(Locale.ROOT);
-        return pantryStaples.values().stream().anyMatch(name::matches);
+    static boolean eatenAlone(Dish dish){
+        String n=dish.name.toLowerCase(Locale.ROOT), station=dish.station.toLowerCase(Locale.ROOT);
+        if(station.matches(".*\\b(condiments?|toppings?|dressings?|ingredients?)\\b.*")) return false;
+        if(n.matches(".*\\b(ketchup|mustard|dressing|gravy|mayonnaise|mayo|aioli|relish|vinaigrette|whipped cream|sour cream|fries)\\b.*")) return false;
+        if(n.matches(".*\\bsyrup\\b.*") && !n.matches(".*\\b(peaches?|pears?|pineapple|fruit|cherries|cherry|apricots?)\\b.*")) return false;
+        boolean plate=n.matches(".*\\b(sandwich|burger|pizza|flatbread|panini|melt|biscuit|taco|wrap|bowl|stew|soup|casserole|pasta|noodle|risotto|curry|karahi|salad|smoothie|pancake|waffle|omelet|scramble|hash|quesadilla|lasagna|chicken|fish|steak|shrimp|tofu|egg|yogurt|oatmeal|toast|cereal|ravioli|raviloi|marinara|linguine|penne)\\b.*");
+        if(n.matches(".*\\b(sauce|salsa|butter|margarine|oil|vinegar|seasoning|sprinkles?)\\b.*") && !plate) return false;
+        if(n.matches(".*\\b(diced|sliced|shredded|chopped|grated|julienne|crumbled|minced)\\b.*") && !plate) return false;
+        if(n.matches(".*\\b(?:mushr+o+ms?|ham)\\b.*") && !plate) return false;
+        if(n.matches("^(?:fresh |roasted |sauteed |steamed |grilled )*(?:onions?|peppers?|tomatoes?|lettuce|cilantro|jalapenos?|olives?|cucumbers?|spinach|kale|carrots?|broccoli|celery|beets?|edamame|pickles?|fries|rolls?)\\b.*") && !plate) return false;
+        return true;
+    }
+    static boolean isIngredient(Dish dish){return !eatenAlone(dish);}
+    static String safeBack(String back){
+        if(back.equals("/")||back.equals("/?meal=Breakfast")||back.equals("/?meal=Lunch")||back.equals("/?meal=Dinner")||back.equals("/menu")||back.startsWith("/menu?")||back.startsWith("/ingredients")) return back;
+        return "/menu";
+    }
+    /** Card columns that fill a rectangle, preferring a short block with no empty cell. */
+    static int gridColumns(int count){
+        if(count<=1) return 1;
+        if(count<=5) return count;
+        int best=Math.min(5,count), bestWaste=Integer.MAX_VALUE, bestRows=Integer.MAX_VALUE;
+        for(int c=2;c<=Math.min(5,count);c++){
+            int rows=(count+c-1)/c, waste=rows*c-count;
+            if(waste<bestWaste||(waste==bestWaste&&rows<bestRows)){
+                best=c; bestWaste=waste; bestRows=rows;
+            }
+        }
+        if(count>=10){
+            int rem=count%5;
+            if(rem==0||rem>=3) return 5;
+        }
+        return best;
+    }
+    /** Widest filled shape that fits in {@code room} page columns, or null. */
+    static int[] shape(int count,int room){
+        if(count>=10) return room>=5?new int[]{5,gridColumns(count)}:null;
+        int best=0, bestWaste=Integer.MAX_VALUE, bestRows=Integer.MAX_VALUE;
+        for(int c=Math.min(room,Math.min(5,Math.max(1,count)));c>=1;c--){
+            if(c==1&&count>4) continue;
+            int rows=(count+c-1)/c, waste=rows*c-count;
+            if(waste>(count>6?1:0)) continue;
+            if(waste<bestWaste||(waste==bestWaste&&rows<bestRows)){best=c; bestWaste=waste; bestRows=rows;}
+        }
+        return best==0?null:new int[]{best,best};
+    }
+    static int cardRows(int count,int cols){return (Math.max(1,count)+Math.max(1,cols)-1)/Math.max(1,cols);}
+    /**
+     * Visual order of sections. Each entry is {source index, page span, card columns}.
+     * A section joins a row only when it is the same height, so a short block never
+     * sits beside a tall one. Leftover columns are absorbed so the row is full.
+     */
+    static int[][] packSpans(int[] counts){
+        int n=counts.length;
+        int[] span=new int[n], cols=new int[n];
+        var used=new ArrayList<Integer>();
+        var height=new ArrayList<Integer>();
+        var members=new ArrayList<List<Integer>>();
+        var order=new ArrayList<Integer>();
+        for(int i=0;i<n;i++){
+            int count=Math.max(1,counts[i]);
+            int row=-1;
+            int[] chosen=null;
+            if(count<10){
+                for(int r=0;r<used.size();r++){
+                    int room=5-used.get(r);
+                    if(room<=0) continue;
+                    int[] fit=shape(count,room);
+                    if(fit!=null&&cardRows(count,fit[1])==height.get(r)){chosen=fit;row=r;break;}
+                }
+            }
+            if(chosen==null){
+                chosen=count>=10?new int[]{5,gridColumns(count)}:shape(count,5);
+                if(chosen==null) chosen=new int[]{Math.min(5,count),Math.min(5,Math.max(1,count))};
+                used.add(0);
+                height.add(cardRows(count,chosen[1]));
+                members.add(new ArrayList<>());
+                row=used.size()-1;
+            }
+            span[i]=chosen[0];
+            cols[i]=chosen[1];
+            used.set(row,used.get(row)+chosen[0]);
+            members.get(row).add(i);
+        }
+        for(int r=0;r<used.size();r++){
+            int room=5-used.get(r);
+            if(room>0&&!members.get(r).isEmpty()){
+                int pick=members.get(r).get(0);
+                for(int idx:members.get(r)) if(cols[idx]>=cols[pick]) pick=idx;
+                span[pick]=Math.min(5,span[pick]+room);
+            }
+            order.addAll(members.get(r));
+        }
+        int[][] laid=new int[n][3];
+        for(int i=0;i<n;i++){
+            int src=order.get(i);
+            laid[i][0]=src;
+            laid[i][1]=span[src];
+            laid[i][2]=cols[src];
+        }
+        return laid;
+    }
+    static String span(int count){return "span-"+packSpans(new int[]{count})[0][1];}
+    static void plateCard(StringBuilder body,Dish dish,String meta,String user,String back){
+        var item=Catalogue.get(dish.id);
+        String name=item!=null&&!item.name.isBlank()?item.name:dish.name;
+        var view=ratingView(dish.id,user);
+        body.append("<article class=plate>");
+        photoForm(body,dish.id,back);
+        body.append("<h3>").append(esc(name)).append("</h3>");
+        if(!meta.isBlank()) body.append("<p class=item-meta>").append(esc(meta)).append("</p>");
+        rateBox(body,key(dish),view,back);
+        renderRecord(body,dish.id,user);
+        body.append("</article>");
+    }
+    static void rateBox(StringBuilder body,String dishKey,RatingView view,String back){
+        body.append("<p class=stars>").append(esc(view.stars)).append("</p>");
+        body.append("<details class=rate><summary>").append(view.mine.isEmpty()?"Rate":"Your rating "+view.mine).append("</summary>");
+        body.append("<form method=post><input type=hidden name=dish value=\"").append(esc(dishKey)).append("\"><input type=hidden name=back value=\"").append(esc(back)).append("\"><fieldset><legend>Your rating</legend>");
+        for(int n=1;n<=5;n++) body.append("<label><input required type=radio name=rating value=").append(n).append(view.mine.equals(""+n)?" checked":"").append(">").append(n).append("</label>");
+        body.append("</fieldset><button>Save</button></form></details>");
+    }
+    static void comboCard(StringBuilder body,String title,String meta,String imageId,String user,String back){
+        String service=service(meta);
+        var view=ratingView(imageId,user);
+        body.append("<article class=plate>");
+        photoForm(body,imageId,back);
+        body.append("<h3>").append(esc(title)).append("</h3>");
+        if(!meta.isBlank()) body.append("<p class=item-meta>").append(esc(meta)).append("</p>");
+        rateBox(body,date+"|"+service+"|Chef's Corner|"+imageId,view,back);
+        renderRecord(body,imageId,user);
+        body.append("</article>");
+    }
+    static void renderPlates(StringBuilder body,List<Dish> visible,String user,String back,String service){
+        var menuStations=new LinkedHashMap<String,List<Dish>>();
+        for(Dish d:visible) menuStations.computeIfAbsent(menuStation(d),k->new ArrayList<>()).add(d);
+        var stations=new ArrayList<>(menuStations.entrySet());
+        var groups=new ArrayList<LinkedHashMap<String,List<Dish>>>();
+        int[] counts=new int[stations.size()];
+        for(int i=0;i<stations.size();i++){
+            var byId=new LinkedHashMap<String,List<Dish>>();
+            for(Dish d:stations.get(i).getValue()) byId.computeIfAbsent(d.id,k->new ArrayList<>()).add(d);
+            groups.add(byId);
+            counts[i]=byId.size();
+        }
+        int[][] layout=packSpans(counts);
+        body.append("<div class=station-row>");
+        for(int[] place:layout){
+            int src=place[0];
+            body.append("<section class='station-block span-").append(place[1]).append("'><h2>").append(esc(stations.get(src).getKey())).append("</h2><div class='plate-grid cols-").append(place[2]).append("'>");
+            for(var group:groups.get(src).values()) plateCard(body,group.get(0),service,user,back);
+            body.append("</div></section>");
+        }
+        body.append("</div>");
     }
     static void showIngredients(StringBuilder body){
-        body.append("<h1>Ingredients</h1><p>Yahentamitsi · ").append(date).append("</p>");
+        body.append("<h1>Ingredients</h1><p>Yahentamitsi · ").append(date).append(". Mix-ins and items that are not plates.</p>");
         if(!warning.isBlank())body.append("<aside>").append(esc(warning)).append("</aside>");
-        var ingredients=dishes.stream().filter(PlateNotes::isIngredient).toList();
+        var ingredients=dishes.stream().filter(d->!eatenAlone(d)).toList();
         if(ingredients.isEmpty()) body.append("<p>No ingredients are listed for this menu.</p>");
         renderMenuStations(body,ingredients);
         var unlisted=pantryStaples.entrySet().stream()
@@ -374,6 +591,726 @@ public class PlateNotes {
             body.append("</details>");
         }
     }
+    static String contributor(String id,String viewer){
+        if(id!=null&&id.equals(viewer)) return "You";
+        if(id==null||id.isBlank()) return "A diner";
+        String mark=id.replace("-","");
+        return "Diner "+mark.substring(0,Math.min(4,mark.length()));
+    }
+    static String when(String iso){
+        if(iso==null||iso.isBlank()) return "";
+        try{return DateTimeFormatter.ofPattern("MMM d, h:mm a",Locale.US).withZone(ZONE).format(Instant.parse(iso));}
+        catch(Exception e){return "";}
+    }
+    static String recordSummary(int photos,int reviews){
+        var bits=new ArrayList<String>();
+        if(photos>0) bits.add(photos+" photo"+(photos==1?"":"s"));
+        if(reviews>0) bits.add(reviews+" rating"+(reviews==1?"":"s"));
+        return String.join(" · ",bits);
+    }
+    static String reviewLine(Items.Review review,String user){
+        var line=new StringBuilder(contributor(review.user,user)).append(" · ★ ").append(review.rating);
+        if(!review.meal.isBlank()) line.append(" · ").append(review.meal);
+        if(!review.day.isBlank()) line.append(" · ").append(review.day);
+        return line.toString();
+    }
+    static String photoLine(Items.Photo photo,String user){
+        var line=new StringBuilder(contributor(photo.user,user));
+        String saved=when(photo.time);
+        if(!saved.isBlank()) line.append(" · ").append(saved);
+        return line.toString();
+    }
+    static void renderRecord(StringBuilder body,String id,String user){
+        var shots=Items.photosOf(id);
+        var notes=Items.reviewsOf(id);
+        if(shots.isEmpty()&&notes.isEmpty()) return;
+        body.append("<details class=record><summary>").append(esc(recordSummary(shots.size(),notes.size()))).append("</summary>");
+        if(!shots.isEmpty()){
+            body.append("<div class=record-photos>");
+            for(var photo:shots) body.append("<div class=record-photo><img src='").append(imageSrc(id,photo.id)).append("' alt=''><span>")
+                .append(esc(photoLine(photo,user))).append("</span></div>");
+            body.append("</div>");
+        }
+        if(!notes.isEmpty()){
+            body.append("<ul>");
+            for(var review:notes) body.append("<li>").append(esc(reviewLine(review,user))).append("</li>");
+            body.append("</ul>");
+        }
+        body.append("</details>");
+    }
+    static String reviewer(HttpExchange x){
+        String cookie=Optional.ofNullable(x.getRequestHeaders().getFirst("Cookie")).orElse("");
+        var match=Pattern.compile("(?:^|;\\s*)plate=([a-f0-9-]{36})(?:;|$)").matcher(cookie);
+        String user=match.find()?match.group(1):UUID.randomUUID().toString();
+        x.getResponseHeaders().add("Set-Cookie","plate="+user+"; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000");
+        return user;
+    }
+    static Dish findNamed(String name){
+        for(Dish d:dishes) if(d.name.equals(name)) return d;
+        for(Dish d:previous) if(d.name.equals(name)) return d;
+        return null;
+    }
+    static List<Dish> servingsOf(String id){
+        var list=new ArrayList<Dish>();
+        for(Dish d:dishes) if(d.id.equals(id)) list.add(d);
+        if(list.isEmpty()) for(Dish d:previous) if(d.id.equals(id)) list.add(d);
+        return list;
+    }
+    static String artKind(String name){
+        String n=name.toLowerCase(Locale.ROOT);
+        if(n.contains("yogurt")&&n.contains("granola")) return "parfait";
+        if(n.matches(".*(smoothie|juice|lemonade|coffee|tea|milk|soda).*")) return "drink";
+        if(n.matches(".*(pizza|flatbread).*")) return "pizza";
+        if(n.matches(".*(burger|sandwich|panini|melt|biscuit|taco|wrap|quesadilla).*")) return "sandwich";
+        if(n.matches(".*(pasta|linguine|ravioli|noodle|pad thai|fried rice|\\brice\\b).*")) return "noodles";
+        if(n.matches(".*(salad|lettuce|kale|slaw).*")) return "salad";
+        if(n.matches(".*(cake|pudding|ice cream|sorbet|brownie|cookie|muffin|cheesecake|\\bpie\\b).*")) return "sweet";
+        if(n.matches(".*(egg|pancake|waffle|french toast|bacon|sausage|yogurt|granola|oatmeal|hash).*")) return "breakfast";
+        return "plate";
+    }
+    static String dishSvg(String name){
+        int hue=Math.floorMod(name.hashCode(),360);
+        String table="hsl("+hue+",28%,28%)", food="hsl("+((hue+28)%360)+",62%,58%)", food2="hsl("+((hue+70)%360)+",48%,38%)";
+        String art=switch(artKind(name)){
+            case "parfait" -> "<rect x='325' y='145' width='150' height='200' rx='20' fill='#f7f1e4'/><rect x='338' y='255' width='124' height='72' rx='10' fill='#c9843a'/><rect x='338' y='195' width='124' height='70' fill='#fffaf0'/><circle cx='368' cy='172' r='16' fill='#c15a4a'/><circle cx='404' cy='164' r='14' fill='#e07a3d'/><circle cx='438' cy='174' r='15' fill='#6ea84a'/><circle cx='386' cy='188' r='9' fill='#f6e27a'/>";
+            case "drink" -> "<rect x='355' y='145' width='90' height='175' rx='18' fill='"+food+"'/><rect x='345' y='138' width='110' height='22' rx='8' fill='#f4efe4'/>";
+            case "pizza" -> "<circle cx='400' cy='230' r='120' fill='#e2b15a'/><circle cx='400' cy='230' r='96' fill='"+food+"'/><circle cx='360' cy='200' r='14' fill='"+food2+"'/><circle cx='430' cy='245' r='14' fill='"+food2+"'/><circle cx='390' cy='275' r='12' fill='#d8e38a'/>";
+            case "sandwich" -> "<rect x='270' y='195' width='260' height='38' rx='16' fill='#e6c48a'/><rect x='270' y='233' width='260' height='30' fill='"+food+"'/><rect x='270' y='263' width='260' height='38' rx='16' fill='#c9843a'/>";
+            case "noodles" -> "<ellipse cx='400' cy='245' rx='140' ry='74' fill='#f7f1e4'/><path d='M290 240 q35 -28 70 0 t70 0 t70 0 t70 0' fill='none' stroke='"+food+"' stroke-width='10' stroke-linecap='round'/><path d='M290 270 q35 22 70 0 t70 0 t70 0 t70 0' fill='none' stroke='"+food2+"' stroke-width='8' stroke-linecap='round'/>";
+            case "salad" -> "<ellipse cx='400' cy='245' rx='140' ry='74' fill='#f7f1e4'/><circle cx='355' cy='235' r='36' fill='#6ea84a'/><circle cx='425' cy='225' r='42' fill='"+food+"'/><circle cx='400' cy='275' r='26' fill='#d8e38a'/>";
+            case "sweet" -> "<rect x='290' y='220' width='220' height='48' rx='8' fill='"+food+"'/><rect x='290' y='258' width='220' height='36' fill='#f3e2c4'/><rect x='290' y='186' width='220' height='40' rx='10' fill='"+food2+"'/>";
+            case "breakfast" -> "<ellipse cx='400' cy='250' rx='155' ry='80' fill='#f7f1e4'/><circle cx='360' cy='245' r='44' fill='#f6e27a'/><circle cx='360' cy='245' r='14' fill='"+food2+"'/><rect x='420' y='220' width='78' height='18' rx='8' fill='#c15a4a' transform='rotate(-16 459 229)'/>";
+            default -> "<ellipse cx='400' cy='250' rx='155' ry='80' fill='#f7f1e4'/><ellipse cx='390' cy='240' rx='80' ry='42' fill='"+food+"'/><circle cx='475' cy='265' r='24' fill='"+food2+"'/>";
+        };
+        return "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 800 480'><rect width='800' height='480' fill='"+table+"'/>"+art+"</svg>";
+    }
+    static Path photoRoot(){return data.resolve(demo?"demo-photos":"photos");}
+    static Path photoMeta(){return data.resolve(demo?"demo-photos.properties":"photos.properties");}
+    static boolean safeId(String id){return id!=null&&id.matches("[A-Za-z0-9_-]{1,80}");}
+    static Path photoFile(String id){return safeId(id)?photoRoot().resolve(id):null;}
+    /** A saved photo is shown at once. Later, moderation can set status to pending or rejected and this stays false until it is published. */
+    static boolean readablePhoto(Path file){
+        if(file==null||!Files.isRegularFile(file)) return false;
+        try{long size=Files.size(file);return size>0&&size<=PHOTO_LIMIT;}catch(IOException e){return false;}
+    }
+    static boolean photoPublished(String id){
+        if(Items.cover(id)!=null) return true;
+        Path file=photoFile(id);
+        if(!readablePhoto(file)) return false;
+        return "published".equals(photos.getProperty(id+".status","published"));
+    }
+    static boolean knownItem(String id){
+        if(Catalogue.get(id)!=null) return true;
+        for(Dish d:dishes) if(d.id.equals(id)) return true;
+        for(Dish d:previous) if(d.id.equals(id)) return true;
+        return "combo-yogurt".equals(id);
+    }
+    static String pictureUrl(String id){
+        var cover=Items.cover(id);
+        if(cover!=null) return pictureUrl(id,cover.id);
+        String src="/item-image?id="+enc(id);
+        Path file=photoFile(id);
+        if(!photoPublished(id)||file==null) return src;
+        try{return src+"&v="+Files.getLastModifiedTime(file).toMillis();}
+        catch(IOException e){return src;}
+    }
+    static String pictureUrl(String id,String photo){
+        String src="/item-image?id="+enc(id)+"&photo="+enc(photo);
+        Path file=Items.file(id,photo);
+        if(!readablePhoto(file)) return src;
+        try{return src+"&v="+Files.getLastModifiedTime(file).toMillis();}
+        catch(IOException e){return src;}
+    }
+    static String imageSrc(String id){return pictureUrl(id).replace("&","&amp;");}
+    static String imageSrc(String id,String photo){return pictureUrl(id,photo).replace("&","&amp;");}
+    static void photoForm(StringBuilder body,String id,String back){
+        body.append("<div class=shot><img data-id=\"").append(esc(id)).append("\" src='").append(imageSrc(id)).append("' alt=''>");
+        body.append("<form class=photo method=post action=/item-image enctype=multipart/form-data>");
+        body.append("<input type=hidden name=id value=\"").append(esc(id)).append("\"><input type=hidden name=back value=\"").append(esc(back)).append("\">");
+        String photoLabel=photoPublished(id)?"Edit photo":"Add photo";
+        body.append("<label class=upload>").append(photoLabel);
+        body.append("<input type=file name=photo accept='image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,.heic,.heif' required></label>");
+        body.append("<button type=button class=edit-photo>").append(photoLabel).append("</button>");
+        body.append("<button>Upload</button></form></div>");
+    }
+    static String imageType(byte[] b){
+        if(b==null||b.length<12) return null;
+        if((b[0]&255)==0xFF&&(b[1]&255)==0xD8&&(b[2]&255)==0xFF) return "image/jpeg";
+        if((b[0]&255)==0x89&&b[1]==0x50&&b[2]==0x4E&&b[3]==0x47&&b[4]==0x0D&&b[5]==0x0A&&b[6]==0x1A&&b[7]==0x0A) return "image/png";
+        if(b[0]=='G'&&b[1]=='I'&&b[2]=='F'&&b[3]=='8'&&(b[4]=='7'||b[4]=='9')&&b[5]=='a') return "image/gif";
+        if(b[0]=='R'&&b[1]=='I'&&b[2]=='F'&&b[3]=='F'&&b[8]=='W'&&b[9]=='E'&&b[10]=='B'&&b[11]=='P') return "image/webp";
+        if(heic(b)) return "image/heic";
+        return null;
+    }
+    static boolean heic(byte[] b){
+        if(b.length<16||b[4]!='f'||b[5]!='t'||b[6]!='y'||b[7]!='p') return false;
+        int size=((b[0]&255)<<24)|((b[1]&255)<<16)|((b[2]&255)<<8)|(b[3]&255);
+        int end=size>=16?Math.min(b.length,size):Math.min(b.length,64);
+        boolean heif=false, avif=false;
+        for(int i=8;i+4<=end;i+=4){
+            if(i==12) continue;
+            String brand=new String(b,i,4,StandardCharsets.ISO_8859_1);
+            if(brand.equals("avif")||brand.equals("avis")) avif=true;
+            if(brand.equals("heic")||brand.equals("heix")||brand.equals("hevc")||brand.equals("hevx")||brand.equals("heim")||brand.equals("heis")||brand.equals("hevm")||brand.equals("hevs")||brand.equals("mif1")||brand.equals("msf1")) heif=true;
+        }
+        return heif&&!avif;
+    }
+    /** Browsers do not draw HEIC in the plate frame, so save a JPEG instead. */
+    static byte[] jpegFromHeic(byte[] photo)throws IOException{
+        Path dir=Files.createTempDirectory(data,"heic");
+        Path in=dir.resolve("in.heic"), out=dir.resolve("out.jpg");
+        Path sips=Files.isExecutable(Path.of("/usr/bin/sips"))?Path.of("/usr/bin/sips"):Path.of("sips");
+        try{
+            Files.write(in,photo);
+            var proc=new ProcessBuilder(sips.toString(),"-s","format","jpeg",in.toString(),"--out",out.toString())
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            boolean done=proc.waitFor(20,java.util.concurrent.TimeUnit.SECONDS);
+            if(!done) proc.destroyForcibly();
+            if(!done||proc.exitValue()!=0||!Files.isRegularFile(out)) throw new IOException("heic");
+            byte[] jpeg=Files.readAllBytes(out);
+            if(jpeg.length==0||jpeg.length>PHOTO_LIMIT||!"image/jpeg".equals(imageType(jpeg))) throw new IOException("heic");
+            return jpeg;
+        }catch(InterruptedException e){
+            Thread.currentThread().interrupt();
+            throw new IOException("heic");
+        }finally{
+            Files.deleteIfExists(out);
+            Files.deleteIfExists(in);
+            Files.deleteIfExists(dir);
+        }
+    }
+    static String clip(byte[] data){
+        if(data==null||data.length>400) return "";
+        return new String(data,StandardCharsets.UTF_8).trim();
+    }
+    static int indexOf(byte[] data,byte[] needle,int from){
+        if(needle.length==0) return -1;
+        for(int i=Math.max(0,from);i+needle.length<=data.length;i++){
+            boolean match=true;
+            for(int j=0;j<needle.length;j++) if(data[i+j]!=needle[j]){match=false;break;}
+            if(match) return i;
+        }
+        return -1;
+    }
+    static String boundaryOf(String type){
+        var m=Pattern.compile("(?i)boundary=(?:\"([^\"]+)\"|([^;\\s]+))").matcher(type==null?"":type);
+        if(!m.find()) return "";
+        return Objects.toString(m.group(1),m.group(2)).trim();
+    }
+    static Part partFrom(String headers,byte[] data){
+        String name="", filename="";
+        var disp=Pattern.compile("(?i)content-disposition:[^\\r\\n]*").matcher(headers);
+        if(disp.find()){
+            String line=disp.group();
+            var named=Pattern.compile("(?i)\\bname=\"([^\"]*)\"|\\bname=([^;\\s]+)").matcher(line);
+            if(named.find()) name=named.group(1)!=null?named.group(1):named.group(2);
+            var file=Pattern.compile("(?i)\\bfilename=\"([^\"]*)\"").matcher(line);
+            if(file.find()) filename=file.group(1);
+        }
+        return new Part(name,filename,data);
+    }
+    static List<Part> multipart(byte[] body,String boundary){
+        byte[] delim=("--"+boundary).getBytes(StandardCharsets.ISO_8859_1);
+        var parts=new ArrayList<Part>();
+        int pos=indexOf(body,delim,0);
+        if(pos<0) return parts;
+        pos+=delim.length;
+        while(pos<body.length&&parts.size()<8){
+            if(pos+1<body.length&&body[pos]=='-'&&body[pos+1]=='-') break;
+            if(pos+1<body.length&&body[pos]=='\r'&&body[pos+1]=='\n') pos+=2;
+            else if(body[pos]=='\n') pos++;
+            int next=indexOf(body,delim,pos);
+            if(next<0) break;
+            int end=next;
+            if(end>=2&&body[end-2]=='\r'&&body[end-1]=='\n') end-=2;
+            else if(end>=1&&body[end-1]=='\n') end--;
+            int headerEnd=indexOf(body,new byte[]{'\r','\n','\r','\n'},pos);
+            int sep=4;
+            if(headerEnd<0||headerEnd>end){headerEnd=indexOf(body,new byte[]{'\n','\n'},pos);sep=2;}
+            if(headerEnd>=0&&headerEnd<=end){
+                int start=Math.min(end,headerEnd+sep);
+                parts.add(partFrom(new String(body,pos,headerEnd-pos,StandardCharsets.ISO_8859_1),Arrays.copyOfRange(body,start,end)));
+            }
+            pos=next+delim.length;
+        }
+        return parts;
+    }
+    static void photoResult(HttpExchange x,int status,String picture,String error,String back)throws IOException{
+        photoResult(x,status,picture,error,back,null);
+    }
+    static void photoResult(HttpExchange x,int status,String picture,String error,String back,String extra)throws IOException{
+        boolean json=Optional.ofNullable(x.getRequestHeaders().getFirst("Accept")).orElse("").contains("application/json");
+        if(json){
+            String payload=picture!=null?"{\"picture\":\""+jsonEsc(picture)+"\""+(extra==null||extra.isBlank()?"":","+extra)+"}":"{\"error\":\""+jsonEsc(error==null?"Could not save that photo":error)+"\"}";
+            byte[] b=payload.getBytes(StandardCharsets.UTF_8);
+            x.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");
+            x.getResponseHeaders().set("Cache-Control","no-store");
+            x.sendResponseHeaders(status,b.length);
+            try(var out=x.getResponseBody()){out.write(b);}
+            return;
+        }
+        if(status>=200&&status<300){
+            x.getResponseHeaders().set("Location",safeBack(back==null||back.isBlank()?"/menu":back));
+            x.sendResponseHeaders(303,-1);
+            x.close();
+            return;
+        }
+        respond(x,status,error==null?"Could not save that photo":error);
+    }
+    static void savePhoto(HttpExchange x)throws IOException{
+        String type=Optional.ofNullable(x.getRequestHeaders().getFirst("Content-Type")).orElse("");
+        String boundary=boundaryOf(type);
+        if(!type.toLowerCase(Locale.ROOT).startsWith("multipart/form-data")||boundary.isBlank()){
+            photoResult(x,400,null,"Upload a photo","/menu");return;
+        }
+        byte[] body=x.getRequestBody().readNBytes(PHOTO_LIMIT+65537);
+        if(body.length>PHOTO_LIMIT+65536){photoResult(x,413,null,"Photo must be 8 MB or smaller","/menu");return;}
+        String id="", back="/menu", preview="";
+        byte[] photo=null;
+        for(Part p:multipart(body,boundary)){
+            if(p.name.equals("id")) id=clip(p.data);
+            else if(p.name.equals("back")) back=clip(p.data);
+            else if(p.name.equals("preview")) preview=clip(p.data);
+            else if(p.name.equals("photo")&&photo==null) photo=p.data;
+        }
+        refresh();
+        if(!safeId(id)||!knownItem(id)){photoResult(x,400,null,"Unknown item",back);return;}
+        if(photo==null||photo.length==0){photoResult(x,400,null,"Choose a photo",back);return;}
+        if(photo.length>PHOTO_LIMIT){photoResult(x,413,null,"Photo must be 8 MB or smaller",back);return;}
+        String mime=imageType(photo);
+        if(mime==null){photoResult(x,400,null,"Use a JPEG, PNG, WEBP, GIF, or HEIC photo",back);return;}
+        if("image/heic".equals(mime)){
+            try{photo=jpegFromHeic(photo);mime="image/jpeg";}
+            catch(IOException e){photoResult(x,400,null,"Could not read that HEIC photo",back);return;}
+        }
+        if("1".equals(preview)){
+            x.getResponseHeaders().set("Content-Type",mime);
+            x.getResponseHeaders().set("Cache-Control","no-store");
+            x.getResponseHeaders().set("X-Content-Type-Options","nosniff");
+            x.sendResponseHeaders(200,photo.length);
+            try(var out=x.getResponseBody()){out.write(photo);}
+            return;
+        }
+        String user=reviewer(x);
+        Items.Photo saved;
+        try{saved=Items.addPhoto(id,photo,mime,user);}
+        catch(IOException e){photoResult(x,500,null,"Could not save that photo",back);return;}
+        photos.setProperty(id+".status","published");
+        photos.setProperty(id+".type",mime);
+        photos.setProperty(id+".user",user);
+        photos.setProperty(id+".time",saved.time);
+        photos.setProperty(id+".photo",saved.id);
+        try{
+            Files.createDirectories(photoRoot());
+            Path dest=photoFile(id);
+            Path tmp=Files.createTempFile(data,"photo",".tmp");
+            try{
+                Files.write(tmp,photo);
+                Files.move(tmp,dest,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            }catch(IOException e){
+                Files.deleteIfExists(tmp);
+                throw e;
+            }
+            save(photos,photoMeta());
+        }catch(IOException ignored){}
+        photoResult(x,200,pictureUrl(id),null,back,"\"photos\":"+Items.photosOf(id).size()+",\"reviews\":"+Items.reviewsOf(id).size());
+    }
+    static void sendPhoto(HttpExchange x,Path file)throws IOException{
+        if(!readablePhoto(file)){respond(x,404,"Photo unavailable");return;}
+        byte[] b=Files.readAllBytes(file);
+        String mime=imageType(b);
+        if(mime==null){respond(x,404,"Photo unavailable");return;}
+        x.getResponseHeaders().set("Content-Type",mime);
+        x.getResponseHeaders().set("X-Content-Type-Options","nosniff");
+        x.getResponseHeaders().set("Cache-Control","public, max-age=86400");
+        x.sendResponseHeaders(200,b.length);
+        try(var out=x.getResponseBody()){out.write(b);}
+    }
+    static void serveImage(HttpExchange x)throws IOException{
+        if(x.getRequestMethod().equals("POST")){savePhoto(x);return;}
+        if(!x.getRequestMethod().equals("GET")){respond(x,405,"Method unavailable");return;}
+        var query=fields(Objects.toString(x.getRequestURI().getRawQuery(),""));
+        String id=query.getOrDefault("id","");
+        String shot=query.getOrDefault("photo","");
+        if(safeId(shot)){
+            var photo=Items.find(id,shot);
+            if(photo!=null&&"published".equals(photo.status)){sendPhoto(x,Items.file(id,shot));return;}
+            respond(x,404,"Photo unavailable");
+            return;
+        }
+        var cover=Items.cover(id);
+        if(cover!=null){sendPhoto(x,Items.file(id,cover.id));return;}
+        if(photoPublished(id)){sendPhoto(x,photoFile(id));return;}
+        refresh();
+        String name=id.equals("combo-yogurt")?"Yogurt, fruit and granola":"Dish";
+        var item=Catalogue.get(id);
+        if(item!=null&&!item.name.isBlank()) name=item.name;
+        else if(name.equals("Dish")) for(Dish d:servingsOf(id)){name=d.name;break;}
+        byte[] b=dishSvg(name).getBytes(StandardCharsets.UTF_8);
+        x.getResponseHeaders().set("Content-Type","image/svg+xml; charset=utf-8");
+        x.getResponseHeaders().set("Cache-Control","no-store");
+        x.sendResponseHeaders(200,b.length);
+        try(var out=x.getResponseBody()){out.write(b);}
+    }
+    /** Each menu item keeps its own photos, ratings, and the person who submitted them. */
+    static final class Items {
+        record Photo(String id,String user,String time,String type,String status) {}
+        record Review(String day,String meal,String station,String user,String rating,String time) {}
+        static final class Rec {
+            String name="", station="", image="";
+            final Set<String> seen=new TreeSet<>();
+            boolean dirty;
+        }
+        static final Map<String,Rec> records=new LinkedHashMap<>();
+        static final Map<String,List<Photo>> photoMap=new LinkedHashMap<>();
+        static final Map<String,List<Review>> reviewMap=new LinkedHashMap<>();
+        static Path root(){return data.resolve(demo?"demo-items":"items");}
+        static Path dir(String id){return root().resolve(id);}
+        static Path file(String itemId,String photoId){
+            if(!safeId(itemId)||!safeId(photoId)) return null;
+            Path folder=dir(itemId).resolve("photos").toAbsolutePath().normalize();
+            Path path=folder.resolve(photoId).normalize();
+            return path.startsWith(folder)?path:null;
+        }
+        static void load()throws IOException{
+            Files.createDirectories(root());
+            try(var dirs=Files.list(root())){
+                for(Path itemDir:dirs.filter(Files::isDirectory).sorted().toList()){
+                    String id=itemDir.getFileName().toString();
+                    if(!safeId(id)) continue;
+                    loadRecord(id,itemDir);
+                    loadPhotos(id,itemDir);
+                    loadReviews(id,itemDir);
+                }
+            }
+        }
+        static void loadRecord(String id,Path itemDir)throws IOException{
+            var stored=read(itemDir.resolve("record.properties"));
+            if(stored.isEmpty()) return;
+            var rec=records.computeIfAbsent(id,k->new Rec());
+            rec.name=stored.getProperty("name","");
+            rec.station=stored.getProperty("station","");
+            rec.image=stored.getProperty("image","");
+            for(String day:stored.getProperty("seen","").split(",")) if(!day.isBlank()) rec.seen.add(day);
+        }
+        static void loadPhotos(String id,Path itemDir)throws IOException{
+            var stored=read(itemDir.resolve("photos.properties"));
+            var ids=new LinkedHashSet<String>();
+            for(String key:stored.stringPropertyNames()){
+                int dot=key.lastIndexOf('.');
+                if(dot>0&&safeId(key.substring(0,dot))) ids.add(key.substring(0,dot));
+            }
+            if(ids.isEmpty()) return;
+            var list=new ArrayList<Photo>();
+            for(String photoId:ids) list.add(new Photo(photoId,stored.getProperty(photoId+".user",""),stored.getProperty(photoId+".time",""),stored.getProperty(photoId+".type",""),stored.getProperty(photoId+".status","published")));
+            photoMap.put(id,list);
+        }
+        static void loadReviews(String id,Path itemDir)throws IOException{
+            var stored=read(itemDir.resolve("reviews.properties"));
+            var list=new ArrayList<Review>();
+            for(String key:stored.stringPropertyNames()){
+                if(!key.endsWith(".rating")) continue;
+                String base=key.substring(0,key.length()-".rating".length());
+                var parts=base.split("\\|",4);
+                if(parts.length<4) continue;
+                String rating=stored.getProperty(key,"");
+                if(!rating.matches("[1-5]")) continue;
+                list.add(new Review(parts[1],parts[2],parts[3],parts[0],rating,stored.getProperty(base+".time","")));
+            }
+            if(!list.isEmpty()) reviewMap.put(id,list);
+        }
+        static boolean stored(String id){
+            if(!safeId(id)) return false;
+            if(records.containsKey(id)||photoMap.containsKey(id)||reviewMap.containsKey(id)) return true;
+            return Files.isDirectory(dir(id));
+        }
+        /** A dish that is not already saved becomes a new item with no photos and no ratings. */
+        static void addIfMissing(String id,String name,String station,String image,String day){
+            if(stored(id)) return;
+            remember(id,name,station,image,day);
+        }
+        static void remember(String id,String name,String station,String image,String day){
+            if(!safeId(id)) return;
+            var rec=records.computeIfAbsent(id,k->new Rec());
+            if(name!=null&&!name.isBlank()&&!name.equals(rec.name)){rec.name=name;rec.dirty=true;}
+            if(station!=null&&!station.isBlank()&&!station.equals(rec.station)){rec.station=station;rec.dirty=true;}
+            if(image!=null&&!image.isBlank()&&!image.equals(rec.image)){rec.image=image;rec.dirty=true;}
+            if(day!=null&&!day.isBlank()&&rec.seen.add(day)) rec.dirty=true;
+            if(!rec.dirty) return;
+            try{writeRecord(id,rec);rec.dirty=false;}catch(IOException ignored){}
+        }
+        static void writeRecord(String id,Rec rec)throws IOException{
+            var stored=new Properties();
+            stored.setProperty("name",rec.name);
+            stored.setProperty("station",rec.station);
+            stored.setProperty("image",rec.image);
+            stored.setProperty("seen",String.join(",",rec.seen));
+            Files.createDirectories(dir(id));
+            PlateNotes.save(stored,dir(id).resolve("record.properties"));
+        }
+        static void ensureMeta(String id){
+            var rec=records.get(id);
+            if(rec!=null&&!rec.name.isBlank()) return;
+            if("combo-yogurt".equals(id)){remember(id,"Yogurt, fruit and granola","Chef's Corner","parfait",null);return;}
+            var item=Catalogue.get(id);
+            if(item!=null&&!item.name.isBlank()){remember(id,item.name,item.station,item.image,null);return;}
+            for(Dish dish:servingsOf(id)){remember(id,dish.name,dish.station,artKind(dish.name),null);return;}
+        }
+        static Photo find(String itemId,String photoId){
+            if(photoId==null||photoId.isBlank()) return null;
+            for(Photo photo:photoMap.getOrDefault(itemId,List.of())) if(photo.id.equals(photoId)) return photo;
+            return null;
+        }
+        static Photo findByTime(String itemId,String time){
+            if(time==null||time.isBlank()) return null;
+            for(Photo photo:photoMap.getOrDefault(itemId,List.of())) if(time.equals(photo.time)) return photo;
+            return null;
+        }
+        static List<Photo> photosOf(String id){
+            var list=new ArrayList<Photo>();
+            for(Photo photo:photoMap.getOrDefault(id,List.of())){
+                if(!"published".equals(photo.status)||!readablePhoto(file(id,photo.id))) continue;
+                list.add(photo);
+            }
+            list.sort((a,b)->b.time.compareTo(a.time));
+            return list;
+        }
+        static Photo cover(String id){var list=photosOf(id);return list.isEmpty()?null:list.get(0);}
+        static List<Review> reviewsOf(String id){
+            var list=new ArrayList<>(reviewMap.getOrDefault(id,List.of()));
+            list.sort((a,b)->{
+                int byTime=b.time.compareTo(a.time);
+                return byTime!=0?byTime:b.day.compareTo(a.day);
+            });
+            return list;
+        }
+        static void writePhotos(String id)throws IOException{
+            var stored=new Properties();
+            for(Photo photo:photoMap.getOrDefault(id,List.of())){
+                stored.setProperty(photo.id+".user",photo.user);
+                stored.setProperty(photo.id+".time",photo.time);
+                stored.setProperty(photo.id+".type",photo.type);
+                stored.setProperty(photo.id+".status",photo.status);
+            }
+            Files.createDirectories(dir(id));
+            PlateNotes.save(stored,dir(id).resolve("photos.properties"));
+        }
+        static void writeReviews(String id)throws IOException{
+            var stored=new Properties();
+            for(Review review:reviewMap.getOrDefault(id,List.of())){
+                String base=review.user+"|"+review.day+"|"+review.meal+"|"+review.station;
+                stored.setProperty(base+".rating",review.rating);
+                stored.setProperty(base+".time",review.time);
+            }
+            Files.createDirectories(dir(id));
+            PlateNotes.save(stored,dir(id).resolve("reviews.properties"));
+        }
+        static Photo storePhoto(String itemId,String photoId,byte[] bytes,String mime,String user,String time,String status)throws IOException{
+            if(!safeId(itemId)||!safeId(photoId)) throw new IOException("photo");
+            ensureMeta(itemId);
+            Path dest=file(itemId,photoId);
+            if(dest==null) throw new IOException("photo");
+            Files.createDirectories(dest.getParent());
+            Path tmp=Files.createTempFile(data,"photo",".tmp");
+            try{
+                Files.write(tmp,bytes);
+                Files.move(tmp,dest,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            }catch(IOException e){
+                Files.deleteIfExists(tmp);
+                throw e;
+            }
+            var list=photoMap.computeIfAbsent(itemId,k->new ArrayList<>());
+            list.removeIf(photo->photo.id.equals(photoId));
+            var saved=new Photo(photoId,user==null?"":user,time==null?"":time,mime==null?"":mime,status==null||status.isBlank()?"published":status);
+            list.add(saved);
+            writePhotos(itemId);
+            return saved;
+        }
+        static Photo addPhoto(String itemId,byte[] bytes,String mime,String user)throws IOException{
+            return storePhoto(itemId,UUID.randomUUID().toString().replace("-",""),bytes,mime,user,Instant.now().toString(),"published");
+        }
+        static void addReview(String id,String day,String meal,String station,String user,String rating,boolean stamp){
+            if(!safeId(id)||user==null||user.isBlank()||rating==null||!rating.matches("[1-5]")) return;
+            ensureMeta(id);
+            var list=reviewMap.computeIfAbsent(id,k->new ArrayList<>());
+            String time=stamp?Instant.now().toString():"";
+            for(int i=0;i<list.size();i++){
+                Review review=list.get(i);
+                if(!review.user.equals(user)||!review.day.equals(day)||!review.meal.equals(meal)||!review.station.equals(station)) continue;
+                if(review.rating.equals(rating)&&( !stamp||review.time.equals(time))) return;
+                list.set(i,new Review(day,meal,station,user,rating,stamp?time:review.time));
+                try{writeReviews(id);}catch(IOException ignored){}
+                return;
+            }
+            list.add(new Review(day,meal,station,user,rating,time));
+            try{writeReviews(id);}catch(IOException ignored){}
+        }
+        static void importLegacy(){
+            var ids=new LinkedHashSet<String>();
+            for(String key:photos.stringPropertyNames()){
+                int dot=key.indexOf('.');
+                if(dot>0&&safeId(key.substring(0,dot))) ids.add(key.substring(0,dot));
+            }
+            if(Files.isDirectory(photoRoot())){
+                try(var listed=Files.list(photoRoot())){
+                    for(Path path:listed.filter(Files::isRegularFile).toList()){
+                        String name=path.getFileName().toString();
+                        if(safeId(name)) ids.add(name);
+                    }
+                }catch(IOException ignored){}
+            }
+            boolean metaChanged=false;
+            for(String id:ids){
+                Path src=photoRoot().resolve(id);
+                if(!readablePhoto(src)) continue;
+                String time=photos.getProperty(id+".time","");
+                String linked=photos.getProperty(id+".photo","");
+                Photo existing=find(id,linked);
+                try{
+                    if(existing!=null&&!time.isBlank()&&time.equals(existing.time)){
+                        Path saved=file(id,existing.id);
+                        if(readablePhoto(saved)&&Files.size(saved)==Files.size(src)) continue;
+                    }
+                }catch(IOException e){continue;}
+                Photo same=findByTime(id,time);
+                String photoId=null;
+                if(same!=null){
+                    try{
+                        Path saved=file(id,same.id);
+                        if(readablePhoto(saved)&&Files.size(saved)==Files.size(src)) photoId=same.id;
+                    }catch(IOException ignored){}
+                }
+                if(photoId==null){
+                    try{
+                        byte[] bytes=Files.readAllBytes(src);
+                        String mime=imageType(bytes);
+                        if(mime==null) mime=photos.getProperty(id+".type","");
+                        if(mime==null||mime.isBlank()) continue;
+                        if(time.isBlank()) time=Files.getLastModifiedTime(src).toInstant().toString();
+                        photoId=storePhoto(id,UUID.randomUUID().toString().replace("-",""),bytes,mime,photos.getProperty(id+".user",""),time,photos.getProperty(id+".status","published")).id;
+                    }catch(IOException e){continue;}
+                }
+                photos.setProperty(id+".photo",photoId);
+                if(!photos.containsKey(id+".time")) photos.setProperty(id+".time",time);
+                if(!photos.containsKey(id+".status")) photos.setProperty(id+".status","published");
+                metaChanged=true;
+            }
+            if(metaChanged) try{PlateNotes.save(photos,photoMeta());}catch(IOException ignored){}
+            for(String key:reviews.stringPropertyNames()){
+                var parts=key.split("\\|",-1);
+                if(parts.length<5) continue;
+                String user=parts[parts.length-1], id=parts[parts.length-2], day=parts[0], meal=parts[1];
+                String station=String.join("|",Arrays.asList(parts).subList(2,parts.length-2));
+                String rating=reviews.getProperty(key,"");
+                if(!rating.isEmpty()) rating=String.valueOf(rating.charAt(0));
+                addReview(id,day,meal,station,user,rating,false);
+            }
+        }
+    }
+    static final class Catalogue {
+        static final class Item {
+            String name="", station="", image="plate";
+            final Set<String> seen=new TreeSet<>();
+        }
+        static final Map<String,Item> items=new LinkedHashMap<>();
+        static Path file;
+        static boolean dirty;
+        static void load()throws IOException{
+            file=data.resolve("catalogue.properties");
+            var stored=read(file);
+            for(String key:stored.stringPropertyNames()){
+                int dot=key.lastIndexOf('.');
+                if(dot<=0) continue;
+                String id=key.substring(0,dot), field=key.substring(dot+1);
+                var item=items.computeIfAbsent(id,k->new Item());
+                String value=stored.getProperty(key,"");
+                switch(field){
+                    case "name" -> item.name=value;
+                    case "station" -> item.station=value;
+                    case "image" -> item.image=value;
+                    case "seen" -> {for(String day:value.split(",")) if(!day.isBlank()) item.seen.add(day);}
+                }
+            }
+        }
+        static void note(List<Dish> menu,String day){
+            if(menu==null) return;
+            for(Dish dish:menu){
+                var item=items.computeIfAbsent(dish.id,id->new Item());
+                String image=artKind(dish.name);
+                if(!dish.name.equals(item.name)||!dish.station.equals(item.station)||!image.equals(item.image)) dirty=true;
+                item.name=dish.name;
+                item.station=dish.station;
+                item.image=image;
+                if(day!=null&&!day.isBlank()&&item.seen.add(day)) dirty=true;
+                Items.addIfMissing(dish.id,dish.name,dish.station,image,day);
+            }
+        }
+        static void backfill(){
+            try(var files=Files.list(data)){
+                for(Path path:files.filter(p->p.getFileName().toString().matches("\\d{4}-\\d{2}-\\d{2}\\.properties")).sorted().toList()){
+                    String day=path.getFileName().toString().replace(".properties","");
+                    try{note(parse(read(path).getProperty("html","")),day);}catch(Exception ignored){}
+                }
+            }catch(IOException ignored){}
+        }
+        static int days(){
+            var all=new HashSet<String>();
+            for(var item:items.values()) all.addAll(item.seen);
+            all.remove("");
+            return all.size();
+        }
+        static boolean fixture(String id){
+            var item=items.get(id);
+            if(item==null) return false;
+            if(item.name.toLowerCase(Locale.ROOT).contains("soft serve")) return true;
+            int days=days();
+            return days>=4 && item.seen.size()>=days;
+        }
+        static Item get(String id){return items.get(id);}
+        static void save()throws IOException{
+            if(file==null||!dirty) return;
+            var stored=new Properties();
+            for(var entry:items.entrySet()){
+                var item=entry.getValue();
+                stored.setProperty(entry.getKey()+".name",item.name);
+                stored.setProperty(entry.getKey()+".station",item.station);
+                stored.setProperty(entry.getKey()+".image",item.image);
+                stored.setProperty(entry.getKey()+".seen",String.join(",",item.seen));
+            }
+            PlateNotes.save(stored,file);
+            dirty=false;
+        }
+        static void serve(HttpExchange x)throws IOException{
+            if(!x.getRequestMethod().equals("GET")){respond(x,405,"Method unavailable");return;}
+            refresh();
+            String only=fields(Objects.toString(x.getRequestURI().getRawQuery(),"")).getOrDefault("id","");
+            var body=new StringBuilder("[");
+            boolean first=true;
+            for(var entry:items.entrySet()){
+                if(!only.isBlank()&&!entry.getKey().equals(only)) continue;
+                var item=entry.getValue();
+                var view=ratingView(entry.getKey(),"");
+                if(!first) body.append(',');
+                first=false;
+                body.append("{\"id\":\"").append(jsonEsc(entry.getKey()))
+                    .append("\",\"name\":\"").append(jsonEsc(item.name))
+                    .append("\",\"station\":\"").append(jsonEsc(item.station))
+                    .append("\",\"image\":\"").append(jsonEsc(item.image))
+                    .append("\",\"picture\":\"").append(jsonEsc(pictureUrl(entry.getKey())))
+                    .append("\",\"reviews\":\"").append(jsonEsc(view.stars))
+                    .append("\",\"photos\":").append(Items.photosOf(entry.getKey()).size())
+                    .append(",\"ratings\":").append(Items.reviewsOf(entry.getKey()).size())
+                    .append(",\"seen\":").append(item.seen.size())
+                    .append(",\"always\":").append(fixture(entry.getKey())).append('}');
+            }
+            body.append(']');
+            byte[] bytes=body.toString().getBytes(StandardCharsets.UTF_8);
+            x.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");
+            x.getResponseHeaders().set("Cache-Control","no-store");
+            x.sendResponseHeaders(200,bytes.length);
+            try(var out=x.getResponseBody()){out.write(bytes);}
+        }
+    }
     static String layout,recipePage;
     static void respond(HttpExchange x,int status,String html)throws IOException{
         byte[] b=html.getBytes(StandardCharsets.UTF_8);
@@ -383,6 +1320,12 @@ public class PlateNotes {
     public static void main(String[] args)throws Exception{
         demo=Arrays.asList(args).contains("--demo");Files.createDirectories(data);
         reviews.putAll(read(data.resolve(demo?"demo-reviews.properties":"reviews.properties")));
+        photos.putAll(read(photoMeta()));
+        Catalogue.load();
+        Items.load();
+        Items.importLegacy();
+        if(!demo) Catalogue.backfill();
+        try{Catalogue.save();}catch(IOException ignored){}
         try(var in=PlateNotes.class.getResourceAsStream("/layout.html")){layout=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
         try(var in=PlateNotes.class.getResourceAsStream("/recipes.html")){recipePage=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
         int port=Integer.parseInt(System.getenv().getOrDefault("PORT","8080"));
