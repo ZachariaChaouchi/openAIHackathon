@@ -97,6 +97,10 @@ final class DailyBrief {
         if(menu==null) return List.of();
         return menu.stream().filter(d->PlateNotes.servedAt(d,part)).toList();
     }
+    private static List<PlateNotes.Dish> visible(List<PlateNotes.Dish> menu,LocalDate day,String part){
+        if(menu==null||day==null) return List.of();
+        return daypartMenu(menu,part).stream().filter(d->!PlateNotes.hiddenAt(day.toString(),part,d.id())).toList();
+    }
 
     private static int cards(String dishes){
         int count=0;
@@ -157,8 +161,8 @@ final class DailyBrief {
     }
     private static void serviceSummary(StringBuilder body,LocalDate today,List<PlateNotes.Dish> menu,String selected,String user){
         String back=PlateNotes.withDay("/?meal="+selected);
-        var prior=daypartMenu(week.get(today.minusDays(1)),selected);
-        var todayMenu=daypartMenu(menu,selected);
+        var prior=visible(week.get(today.minusDays(1)),today.minusDays(1),selected);
+        var todayMenu=visible(menu,today,selected);
         var changedTitles=new ArrayList<String>();
         var changedDishes=new ArrayList<String>();
         var stableTitles=new ArrayList<String>();
@@ -166,7 +170,7 @@ final class DailyBrief {
         var oldGroups=selections(prior,selected);
         var newGroups=selections(todayMenu,selected);
         var frequency=new HashMap<String,Map<String,Integer>>();
-        for(var day:week.values())selections(daypartMenu(day,selected),selected).forEach((station,items)->{
+        for(var entry:week.entrySet())selections(visible(entry.getValue(),entry.getKey(),selected),selected).forEach((station,items)->{
             var counts=frequency.computeIfAbsent(station,key->new HashMap<>());
             items.keySet().forEach(id->counts.merge(id,1,Integer::sum));
         });

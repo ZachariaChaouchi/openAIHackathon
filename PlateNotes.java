@@ -476,8 +476,8 @@ public class PlateNotes {
             else for(String service:List.of("Breakfast","Lunch","Dinner")){
                 body.append("<div class=meal-panel data-meal=").append(service).append(service.equals(meal)?">":" hidden>");
                 var visibleDishes=new ArrayList<Dish>();
-                dishes.stream().filter(d->servedAt(d,service)).filter(PlateNotes::eatenAlone).forEach(visibleDishes::add);
-                if(viewingLive) for(Dish extra:Items.customs(service)) if(visibleDishes.stream().noneMatch(d->d.id.equals(extra.id))) visibleDishes.add(extra);
+                dishes.stream().filter(d->servedAt(d,service)).filter(PlateNotes::eatenAlone).filter(d->!hiddenAt(date,service,d.id)).forEach(visibleDishes::add);
+                if(viewingLive) for(Dish extra:Items.customs(service)) if(!hiddenAt(date,service,extra.id)&&visibleDishes.stream().noneMatch(d->d.id.equals(extra.id))) visibleDishes.add(extra);
                 renderPlates(body,visibleDishes,user,withDay("/menu?meal="+enc(service)),service);
                 if(visibleDishes.isEmpty()) body.append("<p>No plates match this meal.</p>");
                 body.append("</div>");
@@ -660,8 +660,7 @@ public class PlateNotes {
     }
     static String span(int count){return "span-"+packSpans(new int[]{count})[0][1];}
     static void plateCard(StringBuilder body,Dish dish,String meta,String user,String back){
-        var item=Catalogue.get(dish.id);
-        String name=Items.isCustom(dish.id)?dish.name:item!=null&&!item.name.isBlank()?item.name:dish.name;
+        String name=displayName(dish);
         var view=ratingView(dish.id,user);
         body.append("<article class=plate>");
         shot(body,dish.id);
@@ -670,7 +669,7 @@ public class PlateNotes {
         rateBox(body,key(dish),view,back);
         body.append("<div class=plate-actions>");
         photoForm(body,dish.id,back);
-        hereButton(body,dish.id,user);
+        hereButton(body,dish.id,meta);
         if(Items.isCustom(dish.id)) body.append("<button type=button class=remove-item data-id=\"").append(esc(dish.id)).append("\">Remove</button>");
         body.append("</div></article>");
     }
@@ -686,12 +685,13 @@ public class PlateNotes {
         var view=ratingView(imageId,user);
         body.append("<article class=plate>");
         shot(body,imageId);
-        body.append("<h3>").append(esc(title)).append("</h3>");
+        String shown=Items.label(imageId);
+        body.append("<h3>").append(esc(shown.isBlank()?title:shown)).append("</h3>");
         if(!meta.isBlank()) body.append("<p class=item-meta>").append(esc(meta)).append("</p>");
         rateBox(body,date+"|"+service+"|Chef's Corner|"+imageId,view,back);
         body.append("<div class=plate-actions>");
         photoForm(body,imageId,back);
-        hereButton(body,imageId,user);
+        hereButton(body,imageId,meta);
         body.append("</div></article>");
     }
     static void renderPlates(StringBuilder body,List<Dish> visible,String user,String back,String service){
@@ -834,9 +834,28 @@ public class PlateNotes {
         for(Items.Photo photo:photos) body.append("<li data-photo=\"").append(esc(photo.id)).append("\" data-src='").append(imageSrc(id,photo.id)).append("'></li>");
         body.append("</ol></div>");
     }
-    static void hereButton(StringBuilder body,String id,String user){
-        if(!viewingLive) return;
-        body.append("<button type=button class=report data-id=\"").append(esc(id)).append("\" aria-haspopup=dialog>Report</button>");
+    static String displayName(Dish dish){
+        String label=Items.label(dish.id);
+        if(!label.isBlank()) return label;
+        if(Items.isCustom(dish.id)) return dish.name;
+        var item=Catalogue.get(dish.id);
+        return item!=null&&!item.name.isBlank()?item.name:dish.name;
+    }
+    static final Properties hides=new Properties();
+    static Path hideFile(){return data.resolve(demo?"demo-hidden-servings.properties":"hidden-servings.properties");}
+    static void loadHides()throws IOException{hides.clear();hides.putAll(read(hideFile()));}
+    static boolean hiddenAt(String day,String meal,String id){return "1".equals(hides.getProperty(day+"|"+service(meal)+"|"+id));}
+    static void hideServing(String day,String meal,String id)throws IOException{
+        hides.setProperty(day+"|"+service(meal)+"|"+id,"1");
+        save(hides,hideFile());
+    }
+    static void clearHides(String id)throws IOException{
+        boolean changed=false;
+        for(String key:List.copyOf(hides.stringPropertyNames())) if(key.endsWith("|"+id)){hides.remove(key);changed=true;}
+        if(changed) save(hides,hideFile());
+    }
+    static void hereButton(StringBuilder body,String id,String meal){
+        body.append("<button type=button class=report data-id=\"").append(esc(id)).append("\" data-meal=\"").append(esc(service(meal))).append("\" aria-haspopup=dialog>Report</button>");
     }
     static void stationHeading(StringBuilder body,String station,String service,String back){
         body.append("<div class=station-head><h2>").append(esc(station)).append("</h2>");
@@ -1106,9 +1125,29 @@ public class PlateNotes {
         String reason=form.getOrDefault("report","");
         if(!safeId(id)||!knownItem(id)){json(x,400,"{\"error\":\"Unknown report\"}");return;}
         try{
-            if("clear".equals(reason)) Items.clearReports(id);
-            else if(reason.matches("images|description|missing")) Items.saveReport(id,user,reason);
-            else {json(x,400,"{\"error\":\"Unknown report\"}");return;}
+            if("clear".equals(reason)){
+                Items.clearReports(id);
+                Items.clearLabel(id);
+                clearHides(id);
+                json(x,200,"{\"ok\":true,\"report\":\"clear\"}");
+                return;
+            }
+            if("description".equals(reason)){
+                String text=cleanName(form.getOrDefault("text",""));
+                if(text.isBlank()){json(x,400,"{\"error\":\"Enter a description\"}");return;}
+                Items.setLabel(id,text);
+                Items.saveReport(id,user,reason);
+                json(x,200,"{\"ok\":true,\"report\":\"description\",\"name\":\""+jsonEsc(text)+"\"}");
+                return;
+            }
+            if("missing".equals(reason)){
+                hideServing(date,form.getOrDefault("meal",""),id);
+                Items.saveReport(id,user,reason);
+                json(x,200,"{\"ok\":true,\"report\":\"missing\"}");
+                return;
+            }
+            if(!"images".equals(reason)){json(x,400,"{\"error\":\"Unknown report\"}");return;}
+            Items.saveReport(id,user,reason);
         }
         catch(IOException e){json(x,500,"{\"error\":\"Could not save that report\"}");return;}
         json(x,200,"{\"ok\":true,\"report\":\""+reason+"\"}");
@@ -1183,7 +1222,7 @@ public class PlateNotes {
         record Photo(String id,String user,String time,String type,String status) {}
         record Review(String day,String meal,String station,String user,String rating,String time) {}
         static final class Rec {
-            String name="", station="", image="", meal="", user="";
+            String name="", station="", image="", meal="", user="", label="";
             boolean custom;
             final Set<String> seen=new TreeSet<>();
             boolean dirty;
@@ -1223,6 +1262,7 @@ public class PlateNotes {
             rec.meal=stored.getProperty("meal","");
             rec.user=stored.getProperty("user","");
             rec.custom="1".equals(stored.getProperty("custom",""));
+            rec.label=stored.getProperty("label","");
             for(String day:stored.getProperty("seen","").split(",")) if(!day.isBlank()) rec.seen.add(day);
         }
         static void loadPhotos(String id,Path itemDir)throws IOException{
@@ -1279,6 +1319,7 @@ public class PlateNotes {
             stored.setProperty("meal",rec.meal);
             stored.setProperty("user",rec.user);
             stored.setProperty("custom",rec.custom?"1":"0");
+            stored.setProperty("label",rec.label==null?"":rec.label);
             stored.setProperty("seen",String.join(",",rec.seen));
             Files.createDirectories(dir(id));
             PlateNotes.save(stored,dir(id).resolve("record.properties"));
@@ -1455,6 +1496,23 @@ public class PlateNotes {
             var stored=read(file);
             stored.setProperty(date+"|"+user,reason);
             PlateNotes.save(stored,file);
+        }
+        static String label(String id){
+            var rec=records.get(id);
+            return rec==null||rec.label==null?"":rec.label;
+        }
+        static void setLabel(String id,String text)throws IOException{
+            ensureMeta(id);
+            var rec=records.get(id);
+            if(rec==null) throw new IOException("report");
+            rec.label=text;
+            writeRecord(id,rec);
+        }
+        static void clearLabel(String id)throws IOException{
+            var rec=records.get(id);
+            if(rec==null||rec.label==null||rec.label.isBlank()) return;
+            rec.label="";
+            writeRecord(id,rec);
         }
         static void clearReports(String id)throws IOException{
             if(!safeId(id)) throw new IOException("report");
@@ -1682,6 +1740,7 @@ public class PlateNotes {
         Catalogue.load();
         Items.load();
         Items.importLegacy();
+        loadHides();
         if(!demo) Catalogue.backfill();
         try{Catalogue.save();}catch(IOException ignored){}
         try(var in=PlateNotes.class.getResourceAsStream("/layout.html")){layout=new String(in.readAllBytes(),StandardCharsets.UTF_8);}

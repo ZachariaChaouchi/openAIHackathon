@@ -219,27 +219,50 @@ if(reportDialog)return reportDialog;
 reportDialog=document.createElement('dialog');
 reportDialog.className='report-dialog';
 reportDialog.setAttribute('aria-labelledby','report-title');
-reportDialog.innerHTML="<form method=dialog><h2 id=report-title>Report mistakes with this item</h2><p class=report-dish></p><div class=choices><button type=button class=choice value=images>images are wrong</button><button type=button class=choice value=description>item description is wrong</button><button type=button class=choice value=missing>Item isn't being served</button><button type=button class=cancel value=clear>cancel report</button></div><p class=report-error role=status></p></form>";
+reportDialog.innerHTML="<form method=dialog><h2 id=report-title>Report mistakes with this item</h2><p class=report-dish></p><div class=choices><button type=button class=choice value=images>images are wrong</button><button type=button class=choice value=description>item description is wrong</button><button type=button class=choice value=missing>Item isn't being served</button><button type=button class=cancel value=clear>cancel report</button></div><div class=describe hidden><label>Correct the description<input name=text maxlength=80 required></label><div class=choices><button type=button class=save-description>Save description</button><button type=button class=back>Back</button></div></div><p class=report-error role=status></p></form>";
 document.body.appendChild(reportDialog);
+reportDialog.querySelector('form').addEventListener('submit',e=>{e.preventDefault();if(!reportDialog.querySelector('.describe').hidden)sendReport('description')});
 reportDialog.addEventListener('click',e=>{
+const save=e.target.closest?.('button.save-description');
+if(save){e.preventDefault();sendReport('description');return}
+const back=e.target.closest?.('button.back');
+if(back){e.preventDefault();showReportChoices(true);return}
 const choice=e.target.closest?.('button.choice, button.cancel');
-if(choice){e.preventDefault();sendReport(choice.value);return}
+if(choice){
+e.preventDefault();
+if(choice.value==='description'){showDescribe();return}
+sendReport(choice.value);
+return}
 if(e.target===reportDialog)reportDialog.close();
 });
 return reportDialog;
+}
+function showReportChoices(show){
+if(!reportDialog)return;
+reportDialog.querySelector('.choices').hidden=!show;
+reportDialog.querySelector('.describe').hidden=show;
+reportDialog.querySelector('.report-error').textContent='';
+}
+function showDescribe(){
+showReportChoices(false);
+const input=reportDialog.querySelector('input[name=text]');
+input.value=reportTarget?.closest('article')?.querySelector('h3')?.textContent?.trim()||'';
+input.focus();
 }
 function openReport(button){
 const box=ensureReportDialog();
 reportTarget=button;
 const name=button.closest('article')?.querySelector('h3')?.textContent?.trim()||'this item';
 box.querySelector('.report-dish').textContent=name;
-box.querySelector('.report-error').textContent='';
+showReportChoices(true);
 if(!box.open)box.showModal();
 box.querySelector('button.choice')?.focus();
 }
 async function sendReport(reason){
 const button=reportTarget;
 if(!button||button.dataset.saving==='1'||!reportDialog)return;
+const text=reason==='description'?reportDialog.querySelector('input[name=text]').value.trim():'';
+if(reason==='description'&&!text){reportDialog.querySelector('.report-error').textContent='Enter a description';return}
 button.dataset.saving='1';
 const controls=[...reportDialog.querySelectorAll('button')];
 controls.forEach(control=>control.disabled=true);
@@ -247,16 +270,32 @@ try{
 const data=new URLSearchParams();
 data.set('report',reason);
 data.set('id',button.dataset.id||'');
+data.set('meal',button.dataset.meal||'');
+if(reason==='description')data.set('text',text);
 const res=await fetch(location.pathname+location.search,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},body:data});
 const info=await res.json().catch(()=>({}));
 if(!res.ok)throw new Error(info.error||'Could not save that report');
-const text=reason==='clear'?'':'Reported: '+(reportLabels[reason]||'saved');
+if(reason==='clear'){reportDialog.close();location.reload();return}
+if(reason==='missing'){
+for(const other of document.querySelectorAll('button.report')){
+if(other.dataset.id!==button.dataset.id||other.dataset.meal!==button.dataset.meal)continue;
+other.closest('article.plate')?.remove();
+}
+reportDialog.close();
+return}
+if(info.name){
+for(const card of document.querySelectorAll('article.plate')){
+if(card.querySelector('button.report')?.dataset.id!==button.dataset.id)continue;
+const title=card.querySelector('h3');
+if(title)title.textContent=info.name;
+}
+}
+const noteText=reason==='description'?'Description updated':'Reported: '+(reportLabels[reason]||'saved');
 for(const other of document.querySelectorAll('button.report')){
 if(other.dataset.id!==button.dataset.id)continue;
 let note=other.parentElement?.querySelector('.report-note');
-if(!text){note?.remove();continue}
 if(!note&&other.parentElement){note=document.createElement('p');note.className='report-note';other.after(note)}
-if(note)note.textContent=text;
+if(note)note.textContent=noteText;
 }
 reportDialog.close();
 }catch(err){
@@ -264,7 +303,7 @@ const error=reportDialog.querySelector('.report-error');
 if(error)error.textContent=err.message||'Could not save that report';
 }finally{
 controls.forEach(control=>control.disabled=false);
-delete button.dataset.saving;
+if(button)delete button.dataset.saving;
 }
 }
 async function removeItem(button){
@@ -1021,6 +1060,9 @@ dialog.report-dialog .choices { display:flex; flex-direction:column; gap:8px }
 dialog.report-dialog button { width:100%; margin:0; padding:10px 12px; text-align:left; font-size:16px }
 dialog.report-dialog button.choice { background:#fff; color:var(--ink); border:1px solid #ccc6bf }
 dialog.report-dialog button.cancel { background:#fff; color:var(--ink); border:1px solid #ccc6bf }
+dialog.report-dialog .describe label { display:block; margin:0 0 8px }
+dialog.report-dialog .describe input { width:100%; margin:6px 0 0; padding:10px; border:1px solid #857e76; border-radius:6px; font:inherit }
+dialog.report-dialog button.save-description { background:var(--red); color:#fff; border-color:var(--red); text-align:center }
 dialog.report-dialog .report-error { margin:10px 0 0; color:var(--red); font-size:14px }
 dialog.report-dialog .report-error:empty { display:none }
 dialog.report-dialog button:disabled { opacity:.65; cursor:wait }
