@@ -6,3 +6,7 @@ Default mode uses UMD location 19 for Yahentamitsi, requests the College Park da
 Anonymous reviews use a browser cookie. Clearing cookies allows additional votes. Ratings aggregate by recipe across servings. Written reviews show their date and meal. This release implements menu and review functionality. The daily comparison compares recipes within each station across meals on the Updates page. Set OPENAI_API_KEY in the server environment to generate and cache a short OpenAI summary for each changed comparison. The app displays both lists even when a summary is unavailable.
 
 The recipe page researches general recipes with OpenAI, then compares them with the current dining menu. On macOS, run `./StartAI.command` and enter your key at the hidden prompt to start the AI preview on port 8084. You can also set `OPENAI_API_KEY` in the server environment. The four saved recipe guides check menu availability without a key.
+
+
+## Photo checks
+On Windows double-click StartPhotoAI.cmd and enter your own API key at the hidden prompt. Open http://localhost:18381/menu. Other launchers use OPENAI_API_KEY from the server environment. New uploads send the submitted image and dish name to OpenAI for a paid visual check before publication. Mixed plates and approximate matches are welcome. If verification fails, nothing is published. Existing photos are unaffected. Never commit keys.

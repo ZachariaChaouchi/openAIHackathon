@@ -179,7 +179,7 @@ const input=form.querySelector('input[type=file]');
 if(form.dataset.uploading==='1')return;
 if(!file&&(form.dataset.editing==='1'||!input?.files?.length))return;
 form.dataset.uploading='1';
-setPhotoNote(form,'Uploading photo…');
+setPhotoNote(form,'Checking your photo against the dish…');
 try{
 const data=new FormData(form);
 if(file)data.set('photo',file,'photo.jpg');
@@ -369,7 +369,7 @@ const [aw,ah]=button.dataset.aspect.split('x').map(Number);
 button.setAttribute('aria-pressed',String(aw===aspectW&&ah===aspectH));
 }
 const save=dialog.querySelector('[data-act=save]');
-if(save){save.disabled=false;save.textContent='Use photo'}
+if(save){save.disabled=false;save.textContent='Check & post'}
 }
 function draw(){
 if(!img||!crop)return;
@@ -518,7 +518,7 @@ await uploadPhoto(form,file);
 }catch(err){
 setEditorError(err.message||'Could not prepare that photo');
 if(session)session.busy=false;
-if(button){button.disabled=false;button.textContent='Use photo'}
+if(button){button.disabled=false;button.textContent='Check & post'}
 }
 }
 function setAspect(aw,ah){
@@ -569,7 +569,7 @@ dialog.innerHTML=`<div class=photo-editor-card>
 <label class=photo-range><span>Contrast</span><input type=range data-key=contrast min=40 max=160 step=1 value=100><output data-for=contrast>100%</output></label>
 <label class=photo-range><span>Saturation</span><input type=range data-key=saturation min=0 max=200 step=1 value=100><output data-for=saturation>100%</output></label>
 <p class=photo-editor-error role=alert></p>
-<div class=photo-actions><button type=button class=plain data-act=reset>Reset</button><div class=end><button type=button class=plain data-act=cancel>Cancel</button><button type=button class=primary data-act=save>Use photo</button></div></div>
+<small>When you post, OpenAI checks whether the photo looks like this dish. AI can make mistakes.</small><div class=photo-actions><button type=button class=plain data-act=reset>Reset</button><div class=end><button type=button class=plain data-act=cancel>Cancel</button><button type=button class=primary data-act=save>Check & post</button></div></div>
 </div>`;
 document.body.appendChild(dialog);
 stage=dialog.querySelector('.photo-stage');
