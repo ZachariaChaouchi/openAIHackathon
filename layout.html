@@ -239,6 +239,39 @@ box.querySelector('.report-error').textContent='';
 if(!box.open)box.showModal();
 box.querySelector('button.choice')?.focus();
 }
+function reviewNote(id,text){
+for(const button of document.querySelectorAll('button.report')){
+if(button.dataset.id!==id)continue;
+let note=button.parentElement?.querySelector('.report-note');
+if(!text){note?.remove();continue}
+if(!note&&button.parentElement){
+note=document.createElement('p');
+note.className='report-note';
+note.setAttribute('role','status');
+button.after(note);
+}
+if(note)note.textContent=text;
+}
+}
+const pendingImageReviews=new Set();
+async function watchImageReview(id){
+if(pendingImageReviews.has(id))return;
+pendingImageReviews.add(id);
+try{
+for(let attempt=0;attempt<30;attempt++){
+await new Promise(resolve=>setTimeout(resolve,4000));
+const res=await fetch('/image-review?id='+encodeURIComponent(id));
+if(!res.ok)throw new Error('Could not check image review status');
+const info=await res.json();
+if(info.imageReview==='pending')continue;
+if(Array.isArray(info.photos))applyGallery(id,info.photos,0);
+reviewNote(id,info.imageReview==='unavailable'?'Some photos could not be reviewed and were kept.':'Image review finished.');
+return;
+}
+reviewNote(id,'Image review is still running. Refresh later for the updated photos.');
+}catch(err){reviewNote(id,'Image review status is unavailable.')}
+finally{pendingImageReviews.delete(id)}
+}
 async function sendReport(reason){
 const button=reportTarget;
 if(!button||button.dataset.saving==='1'||!reportDialog)return;
@@ -252,14 +285,21 @@ data.set('id',button.dataset.id||'');
 const res=await fetch(location.pathname+location.search,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},body:data});
 const info=await res.json().catch(()=>({}));
 if(!res.ok)throw new Error(info.error||'Could not save that report');
-const text=reason==='clear'?'':'Reported: '+(reportLabels[reason]||'saved');
+const id=button.dataset.id||'';
 for(const other of document.querySelectorAll('button.report')){
-if(other.dataset.id!==button.dataset.id)continue;
-let note=other.parentElement?.querySelector('.report-note');
-if(!text){note?.remove();continue}
-if(!note&&other.parentElement){note=document.createElement('p');note.className='report-note';other.after(note)}
-if(note)note.textContent=text;
+if(other.dataset.id!==id)continue;
+const card=other.closest('article.plate');
+card?.classList.toggle('is-not-served',info.notServed===true);
+const overlay=card?.querySelector('.serving-overlay');
+if(overlay)overlay.hidden=info.notServed!==true;
 }
+let text=reason==='clear'?'':'Reported: '+(reportLabels[reason]||'saved');
+if(reason==='images'){
+text=info.imageReview==='pending'?'Image review queued.':
+info.imageReview==='unavailable'?'Some photos could not be reviewed and were kept.':'No new photos to review.';
+if(info.imageReview==='pending')watchImageReview(id);
+}
+reviewNote(id,text);
 reportDialog.close();
 }catch(err){
 const error=reportDialog.querySelector('.report-error');
@@ -934,6 +974,9 @@ form.day-pick input[type=date] { margin:0; padding:8px 10px; border:1px solid #8
 .station-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px }
 .station-head h2, .station-block > h2 { margin:0 0 4px }
 .station-head .add-item, .plate-actions .report, .plate-actions .remove-item { flex:none; margin-top:2px; padding:4px 8px; border:1px solid #ccc6bf; border-radius:4px; background:#fff; color:var(--ink); font:bold 12px/1.2 Arial,sans-serif; cursor:pointer }
+.plate.is-not-served { filter:grayscale(1) }
+.plate.is-not-served .shot img { opacity:.5 }
+.serving-overlay:not([hidden]) { position:absolute; inset:0; z-index:2; display:grid; place-items:center; padding:4px; background:#0005; color:white; font:bold 14px/1.2 Arial,sans-serif; text-align:center; pointer-events:none }
 .report-note { flex:1 0 100%; margin:2px 0 0; color:#5f554a; font-size:12px; font-weight:650 }
 .station-block form.new-item { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:6px 0 0; padding:0; border:0; background:transparent }
 .station-block form.new-item input[name=name] { flex:1; min-width:120px; margin:0; padding:6px 8px }
