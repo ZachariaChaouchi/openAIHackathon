@@ -40,6 +40,7 @@ final class CloudData {
         credentials.setProperty("sslmode", "verify-full");
         credentials.setProperty("sslrootcert", System.getenv().getOrDefault("SUPABASE_CA_CERT", "prod-ca-2021.crt"));
         credentials.setProperty("connectTimeout", "8");
+        credentials.setProperty("prepareThreshold", "-1");
         credentials.setProperty("socketTimeout", "90");
         credentials.setProperty("ApplicationName", "Hungry Terps");
     }
@@ -109,17 +110,20 @@ final class CloudData {
 
     boolean restore() throws IOException, SQLException {
         if (cachedVersion == version) return false;
-        if (cachedVersion < 0) clearCache();
+        List<String> reused = List.of();
+        if (cachedVersion < 0) {
+            clearCache();
+            reused = copyUnchangedSeed();
+        }
+        var excluded = connection.createArrayOf("text", reused.toArray(String[]::new));
         try (var statement = connection.prepareStatement(
-            "select path, body from hungry_terps.files where version > ? order by path")) {
+            "select path, body from hungry_terps.files where version > ? and not (path = any (?)) order by path")) {
             statement.setLong(1, cachedVersion);
-            statement.setFetchSize(8);
+            statement.setArray(2, excluded);
+            statement.setFetchSize(24);
             try (var rows = statement.executeQuery()) {
                 while (rows.next()) {
-                    Path path = cache.resolve(rows.getString(1)).normalize();
-                    if (path.equals(cache) || !path.startsWith(cache)) {
-                        throw new IOException("Invalid cloud data path");
-                    }
+                    Path path = cache.resolve(relativePath(rows.getString(1)));
                     byte[] bytes = rows.getBytes(2);
                     if (bytes == null) {
                         Files.deleteIfExists(path);
@@ -135,9 +139,48 @@ final class CloudData {
                     }
                 }
             }
+        } finally {
+            excluded.free();
         }
         cachedVersion = version;
         return true;
+    }
+
+    boolean cacheReady() {
+        return cachedVersion >= 0;
+    }
+
+    private Path relativePath(String name) throws IOException {
+        Path relative = Path.of(name).normalize();
+        if (relative.isAbsolute() || relative.toString().isEmpty() || relative.startsWith("..")) {
+            throw new IOException("Invalid cloud data path");
+        }
+        return relative;
+    }
+
+    private List<String> copyUnchangedSeed() throws SQLException, IOException {
+        var copied = new ArrayList<String>();
+        if (!Files.isDirectory(seed)) return copied;
+        MessageDigest digest;
+        try { digest = MessageDigest.getInstance("SHA-256"); }
+        catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
+        try (var statement = connection.createStatement();
+             var rows = statement.executeQuery(
+                 "select path, sha256(body) from hungry_terps.files where version = 1 and body is not null")) {
+            while (rows.next()) {
+                String name = rows.getString(1);
+                Path relative = relativePath(name);
+                Path source = seed.resolve(relative);
+                if (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)) continue;
+                byte[] bytes = Files.readAllBytes(source);
+                if (!MessageDigest.isEqual(digest.digest(bytes), rows.getBytes(2))) continue;
+                Path dest = cache.resolve(relative);
+                Files.createDirectories(dest.getParent());
+                Files.write(dest, bytes);
+                copied.add(name);
+            }
+        }
+        return copied;
     }
 
     private void clearCache() throws IOException {

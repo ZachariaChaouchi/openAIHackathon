@@ -152,7 +152,8 @@ return;
 }
 index=((index%n)+n)%n;
 shot.dataset.index=String(index);
-if(img)img.src=items[index].dataset.src||img.src;
+const src=items[index].dataset.src;
+if(img&&src&&img.getAttribute('src')!==src)img.src=src;
 const multi=n>1;
 if(prev)prev.hidden=!multi;
 if(next)next.hidden=!multi;

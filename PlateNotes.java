@@ -100,17 +100,30 @@ public class PlateNotes {
         result.keySet().removeAll(recipes(right).keySet());
         return List.copyOf(result.values());
     }
+    static final Map<LocalDate,List<Dish>> historicalMenus=new LinkedHashMap<>(32,0.75f,true){
+        @Override protected boolean removeEldestEntry(Map.Entry<LocalDate,List<Dish>> entry){
+            return size()>32;
+        }
+    };
     static List<Dish> historicalMenu(LocalDate day){
+        var parsed=historicalMenus.get(day);
+        if(parsed!=null) return parsed;
         Path cache=data.resolve(day+".properties");
         try{
             var cached=parse(read(cache).getProperty("html",""));
-            if(!cached.isEmpty()) return cached;
+            if(!cached.isEmpty()){
+                historicalMenus.put(day,cached);
+                return cached;
+            }
         }catch(Exception ignored){}
         try{
             String html=get(menuUrl(day));
             var menu=parse(html);
             if(!menu.isEmpty()){
-                try{var saved=new Properties(); saved.setProperty("html",html); save(saved,cache);}catch(Exception ignored){}
+                try{
+                    var saved=new Properties(); saved.setProperty("html",html); save(saved,cache);
+                    historicalMenus.put(day,menu);
+                }catch(Exception ignored){}
             }
             return menu;
         }catch(Exception unavailable){return List.of();}
@@ -194,6 +207,7 @@ public class PlateNotes {
             if(fresh.isEmpty())throw new IOException("No dishes found");
             String time=Instant.now().toString();
             var next=new Properties();next.setProperty("html",page);next.setProperty("time",time);save(next,cache);
+            historicalMenus.remove(LocalDate.parse(today));
             dishes=fresh;updated=time;warning="";retry=Instant.now().plusSeconds(1800);
         }catch(Exception e){
             warning=dishes.isEmpty()?"Today's menu is unavailable. Try again shortly.":"Showing the last saved menu for today.";
@@ -236,15 +250,15 @@ public class PlateNotes {
     }
     static DayFrame openDay(String raw){
         dayNotice="";viewingLive=true;linkDay="";
-        refresh();
-        if(raw==null||raw.isBlank()) return new DayFrame(false);
-        LocalDate want=chosenDay(raw), today=LocalDate.parse(date);
-        if(want==null){dayNotice="That date is not valid. Showing today.";return new DayFrame(false);}
-        if(want.equals(today)) return new DayFrame(false);
-        if(want.isBefore(earliest())||want.isAfter(latest())){
-            dayNotice="Menus run from "+longDay(earliest())+" through "+longDay(latest())+". Showing today.";
+        LocalDate want=chosenDay(raw), today=LocalDate.now(ZONE);
+        if(want==null||want.equals(today)||want.isBefore(earliest())||want.isAfter(latest())){
+            refresh();
+            if(raw!=null&&!raw.isBlank()&&want==null) dayNotice="That date is not valid. Showing today.";
+            else if(want!=null&&!want.equals(today))
+                dayNotice="Menus run from "+longDay(earliest())+" through "+longDay(latest())+". Showing today.";
             return new DayFrame(false);
         }
+        if(demo) refresh();
         var frame=new DayFrame(true);
         viewingLive=false;linkDay=want.toString();date=want.toString();updated="";changes=List.of();
         if(demo){warning="Sample menu for this date";previous=List.of();return frame;}
@@ -847,7 +861,7 @@ public class PlateNotes {
         var photos=Items.photosOf(id);
         int n=photos.size();
         body.append("<div class=shot data-id=\"").append(esc(id)).append("\" data-index=0>");
-        body.append("<img data-id=\"").append(esc(id)).append("\" src='").append(imageSrc(id)).append("' alt='' tabindex=0 role=button aria-label='View larger photo'>");
+        body.append("<img loading=lazy decoding=async data-id=\"").append(esc(id)).append("\" src='").append(imageSrc(id)).append("' alt='' tabindex=0 role=button aria-label='View larger photo'>");
         body.append("<button type=button class=prev aria-label='Previous photo'").append(n>1?"":" hidden").append(">‹</button>");
         body.append("<button type=button class=next aria-label='Next photo'").append(n>1?"":" hidden").append(">›</button>");
         body.append("<span class=photo-count").append(n>1?"":" hidden").append(">1 / ").append(Math.max(n,1)).append("</span>");
@@ -1343,14 +1357,14 @@ public class PlateNotes {
         var cover=Items.cover(id);
         if(cover!=null){sendPhoto(x,Items.file(id,cover.id));return;}
         if(photoPublished(id)){sendPhoto(x,photoFile(id));return;}
-        refresh();
+        if(cloud==null) refresh();
         String name=id.equals("combo-yogurt")?"Yogurt, fruit and granola":"Dish";
         var item=Catalogue.get(id);
         if(item!=null&&!item.name.isBlank()) name=item.name;
         else if(name.equals("Dish")) for(Dish d:servingsOf(id)){name=d.name;break;}
         byte[] b=dishSvg(name).getBytes(StandardCharsets.UTF_8);
         x.getResponseHeaders().set("Content-Type","image/svg+xml; charset=utf-8");
-        x.getResponseHeaders().set("Cache-Control","no-store");
+        x.getResponseHeaders().set("Cache-Control","public, max-age=900");
         x.sendResponseHeaders(200,b.length);
         try(var out=x.getResponseBody()){out.write(b);}
     }
@@ -1869,9 +1883,13 @@ public class PlateNotes {
     }
     static String layout,recipePage;
     static void respond(HttpExchange x,int status,String html)throws IOException{
-        byte[] b=html.getBytes(StandardCharsets.UTF_8);
-        x.getResponseHeaders().set("Content-Type","text/html; charset=utf-8");x.getResponseHeaders().set("Cache-Control","no-store");
-        x.sendResponseHeaders(status,b.length);try(var out=x.getResponseBody()){out.write(b);}
+        byte[] bytes=html.getBytes(StandardCharsets.UTF_8);
+        var headers=x.getResponseHeaders();
+        headers.set("Content-Type","text/html; charset=utf-8");
+        headers.set("Cache-Control","no-store");
+        if(x.getRequestMethod().equals("HEAD")){x.sendResponseHeaders(status,-1);x.close();return;}
+        x.sendResponseHeaders(status,bytes.length);
+        try(var out=x.getResponseBody()){out.write(bytes);}
     }
     static void loadData()throws IOException{
         Files.createDirectories(data);
@@ -1879,6 +1897,7 @@ public class PlateNotes {
         photos.clear();
         Catalogue.items.clear();
         Catalogue.dirty=false;
+        historicalMenus.clear();
         Items.records.clear();
         Items.photoMap.clear();
         Items.reviewMap.clear();
@@ -1892,6 +1911,14 @@ public class PlateNotes {
         photos.putAll(read(photoMeta()));
         Catalogue.load();
         Items.load();
+    }
+    static void cloudImage(HttpExchange x)throws Exception{
+        synchronized(PlateNotes.class){
+            var query=fields(Objects.toString(x.getRequestURI().getRawQuery(),""));
+            String id=query.getOrDefault("id",""), photo=query.getOrDefault("photo","");
+            if(!cloud.cacheReady()||(safeId(photo)&&Items.find(id,photo)==null)) cloudRequest(x);
+            else serveImage(x);
+        }
     }
     static void cloudRequest(HttpExchange x)throws Exception{
         synchronized(PlateNotes.class){
@@ -1942,6 +1969,7 @@ public class PlateNotes {
             try{
                 String path=x.getRequestURI().getPath();
                 if(path.equals("/healthz")&&x.getRequestMethod().equals("GET")) respond(x,200,"OK");
+                else if(cloud!=null&&path.equals("/item-image")&&x.getRequestMethod().equals("GET")) cloudImage(x);
                 else if(cloud!=null&&!path.equals("/recipe-research")) cloudRequest(x);
                 else handle(x);
             }catch(Exception e){
