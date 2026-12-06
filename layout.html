@@ -133,7 +133,7 @@ note.classList.toggle('bad',!!bad);
 note.textContent=text||'';
 }
 function shotFrames(shot){return [...shot.querySelectorAll('.frames li')]}
-function showFrame(shot,index){
+function showFrame(shot,index,placeholder){
 const items=shotFrames(shot);
 const img=shot.querySelector('img');
 const prev=shot.querySelector('.prev');
@@ -142,7 +142,7 @@ const remove=shot.querySelector('.remove-photo');
 const count=shot.querySelector('.photo-count');
 const n=items.length;
 if(!n){
-if(img)img.src='/item-image?id='+encodeURIComponent(shot.dataset.id||'');
+if(img)img.src=placeholder||('/item-image?id='+encodeURIComponent(shot.dataset.id||''));
 shot.dataset.index='0';
 if(prev)prev.hidden=true;
 if(next)next.hidden=true;
@@ -160,7 +160,7 @@ if(next)next.hidden=!multi;
 if(remove)remove.hidden=items[index].dataset.mine!=='1';
 if(count){count.hidden=!multi;count.textContent=(index+1)+' / '+n}
 }
-function applyGallery(id,photos,index){
+function applyGallery(id,photos,index,placeholder){
 for(const shot of document.querySelectorAll('.shot')){
 if(shot.dataset.id!==id)continue;
 const list=shot.querySelector('.frames');
@@ -173,7 +173,7 @@ li.dataset.src=photo.url;
 li.dataset.mine=photo.mine?'1':'0';
 list.appendChild(li);
 }
-showFrame(shot,index==null?0:index);
+showFrame(shot,index==null?0:index,placeholder);
 }
 }
 async function uploadPhoto(form,file){
@@ -253,25 +253,6 @@ button.after(note);
 if(note)note.textContent=text;
 }
 }
-const pendingImageReviews=new Set();
-async function watchImageReview(id){
-if(pendingImageReviews.has(id))return;
-pendingImageReviews.add(id);
-try{
-for(let attempt=0;attempt<30;attempt++){
-await new Promise(resolve=>setTimeout(resolve,4000));
-const res=await fetch('/image-review?id='+encodeURIComponent(id));
-if(!res.ok)throw new Error('Could not check image review status');
-const info=await res.json();
-if(info.imageReview==='pending')continue;
-if(Array.isArray(info.photos))applyGallery(id,info.photos,0);
-reviewNote(id,info.imageReview==='unavailable'?'Some photos could not be reviewed and were kept.':'Image review finished.');
-return;
-}
-reviewNote(id,'Image review is still running. Refresh later for the updated photos.');
-}catch(err){reviewNote(id,'Image review status is unavailable.')}
-finally{pendingImageReviews.delete(id)}
-}
 async function sendReport(reason){
 const button=reportTarget;
 if(!button||button.dataset.saving==='1'||!reportDialog)return;
@@ -295,9 +276,8 @@ if(overlay)overlay.hidden=info.notServed!==true;
 }
 let text=reason==='clear'?'':'Reported: '+(reportLabels[reason]||'saved');
 if(reason==='images'){
-text=info.imageReview==='pending'?'Image review queued.':
-info.imageReview==='unavailable'?'Some photos could not be reviewed and were kept.':'No new photos to review.';
-if(info.imageReview==='pending')watchImageReview(id);
+applyGallery(id,info.photos,0,'/item-image?id='+encodeURIComponent(id)+'&cleared='+Date.now());
+text='All photos removed.';
 }
 reviewNote(id,text);
 reportDialog.close();

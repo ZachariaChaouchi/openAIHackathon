@@ -422,7 +422,6 @@ public class PlateNotes {
         if(path.equals("/item-image")&&x.getRequestMethod().equals("POST")){savePhoto(x);return;}
         synchronized(PlateNotes.class){
             if(path.equals("/item-image")){serveImage(x);return;}
-            if(path.equals("/image-review")){imageReviewStatus(x);return;}
             if(path.equals("/catalogue")){Catalogue.serve(x);return;}
             if(path.equals("/item")){x.getResponseHeaders().set("Location","/menu");x.sendResponseHeaders(302,-1);x.close();return;}
             handlePage(x);
@@ -1265,9 +1264,11 @@ public class PlateNotes {
         Files.createDirectories(photoRoot());
         Path dest=photoFile(id);
         if(cover==null){
-            for(String field:List.of("status","type","user","time","photo")) photos.remove(id+"."+field);
+            boolean metaChanged=false;
+            for(String field:List.of("status","type","user","time","photo"))
+                metaChanged|=photos.remove(id+"."+field)!=null;
             if(dest!=null) deleteDataFile(dest);
-            save(photos,photoMeta());
+            if(metaChanged) save(photos,photoMeta());
             return;
         }
         Path src=Items.file(id,cover.id);
@@ -1316,18 +1317,12 @@ public class PlateNotes {
             if("clear".equals(reason)) Items.clearReport(id,user);
             else if(reason.matches("images|description|missing")) Items.saveReport(id,user,reason);
             else {json(x,400,"{\"error\":\"Unknown report\"}");return;}
-            if("images".equals(reason)) PhotoModeration.queue(id);
+            if("images".equals(reason)) Items.clearPhotos(id);
         }
         catch(IOException e){json(x,500,"{\"error\":\"Could not save that report\"}");return;}
-        String review="images".equals(reason)?",\"imageReview\":\""+PhotoModeration.status(id)+"\"":"";
+        String gallery="images".equals(reason)?",\"photos\":[]":"";
         json(x,200,"{\"ok\":true,\"report\":\""+reason+"\",\"notServed\":"+Items.reportedMissing(id)
-            +review+"}");
-    }
-    static void imageReviewStatus(HttpExchange x)throws IOException{
-        if(!x.getRequestMethod().equals("GET")){respond(x,405,"Method unavailable");return;}
-        String id=fields(Objects.toString(x.getRequestURI().getRawQuery(),"")).getOrDefault("id","");
-        if(!safeId(id)||!knownItem(id)){json(x,404,"{\"error\":\"Unknown item\"}");return;}
-        json(x,200,"{\"imageReview\":\""+PhotoModeration.status(id)+"\","+galleryExtra(id,reviewer(x))+"}");
+            +gallery+"}");
     }
     static void markHere(HttpExchange x,Map<String,String> form,String user)throws IOException{
         String id=form.getOrDefault("id","");
@@ -1621,6 +1616,14 @@ public class PlateNotes {
             if(list.isEmpty()) photoMap.remove(itemId);
             return true;
         }
+        static void clearPhotos(String id)throws IOException{
+            if(!safeId(id)) throw new IOException("photo");
+            Path itemDir=dir(id);
+            deleteTree(itemDir.resolve("photos"));
+            deleteDataFile(itemDir.resolve("photos.properties"));
+            photoMap.remove(id);
+            mirrorCover(id);
+        }
         static boolean isCustom(String id){var rec=records.get(id);return rec!=null&&rec.custom;}
         static boolean customOnMenu(Rec rec){
             return rec.custom&&(rec.menuDay.isBlank()?viewingLive||rec.seen.contains(date):rec.menuDay.equals(date));
@@ -1672,20 +1675,21 @@ public class PlateNotes {
             Path dir=dir(id).toAbsolutePath().normalize();
             Path root=root().toAbsolutePath().normalize();
             if(!dir.startsWith(root)) throw new IOException("item");
-            if(Files.exists(dir)){
-                try(var walk=Files.walk(dir)){
-                    for(Path path:walk.sorted(Comparator.reverseOrder()).toList()){
-                        if(Files.isDirectory(path)) Files.deleteIfExists(path);
-                        else deleteDataFile(path);
-                    }
-                }
-            }
+            deleteTree(dir);
             records.remove(id);
             photoMap.remove(id);
             reviewMap.remove(id);
             hereMap.remove(id);
             reportMap.remove(id);
-            PhotoModeration.forgetItem(id);
+        }
+        private static void deleteTree(Path root)throws IOException{
+            if(!Files.exists(root,LinkOption.NOFOLLOW_LINKS)) return;
+            try(var walk=Files.walk(root)){
+                for(Path path:walk.sorted(Comparator.reverseOrder()).toList()){
+                    if(Files.isDirectory(path,LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(path);
+                    else deleteDataFile(path);
+                }
+            }
         }
         static void loadHere(String id,Path itemDir)throws IOException{
             var stored=read(itemDir.resolve("here.properties"));
@@ -1963,7 +1967,6 @@ public class PlateNotes {
         Items.reviewMap.clear();
         Items.hereMap.clear();
         Items.reportMap.clear();
-        PhotoModeration.load();
         date="";
         previous=List.of();
         dishes=List.of();
@@ -1981,16 +1984,6 @@ public class PlateNotes {
             if(!cloud.cacheReady()||(safeId(photo)&&Items.find(id,photo)==null)) cloudRequest(x);
             else serveImage(x);
         }
-    }
-    static <T> T withCloudData(java.util.concurrent.Callable<T> operation)throws Exception{
-        if(cloud==null) return operation.call();
-        try{
-            cloud.begin();
-            if(cloud.restore()) loadData();
-            T result=operation.call();
-            cloud.commit();
-            return result;
-        }finally{cloud.finish();}
     }
     static void cloudRequest(HttpExchange x)throws Exception{
         synchronized(PlateNotes.class){
@@ -2052,7 +2045,6 @@ public class PlateNotes {
         });
         server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
         server.start();
-        PhotoModeration.start();
         System.out.println("Hungry Terps: http://localhost:"+port);
         if(interactive&&java.awt.Desktop.isDesktopSupported()){
             try{java.awt.Desktop.getDesktop().browse(URI.create("http://localhost:"+port+"/menu"));}
