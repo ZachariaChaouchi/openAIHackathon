@@ -351,8 +351,8 @@ public class PlateNotes {
         return map;
     }
     static String enc(String s){return URLEncoder.encode(s,StandardCharsets.UTF_8);}
-    static final List<String> pages=List.of("/","/menu","/ingredients","/recipes");
-    static final List<String> labels=List.of("Home","Full menu","Ingredients","Create recipes with AI");
+    static final List<String> pages=List.of("/","/menu","/ingredients");
+    static final List<String> labels=List.of("Home","Full menu","Ingredients");
     static final Map<String,String> halls=Map.of("19","Yahentamitsi","16","South Campus","51","251 North");
     static StringBuilder navigation(String page,String hall){return navigation(page,hall,"");}
     static StringBuilder navigation(String page,String hall,String keep){
@@ -433,6 +433,7 @@ public class PlateNotes {
                 if(!viewingLive){respond(x,400,"Add items on today's menu");return;}
                 addMenuItem(x,form,user);return;
             }
+            if(!form.getOrDefault("report","").isEmpty()){saveReport(x,form,user);return;}
             if("1".equals(form.getOrDefault("here",""))){markHere(x,form,user);return;}
             if("1".equals(form.getOrDefault("removeitem",""))){
                 if(!viewingLive){respond(x,400,"Remove items on today's menu");return;}
@@ -824,7 +825,7 @@ public class PlateNotes {
         var photos=Items.photosOf(id);
         int n=photos.size();
         body.append("<div class=shot data-id=\"").append(esc(id)).append("\" data-index=0>");
-        body.append("<img data-id=\"").append(esc(id)).append("\" src='").append(imageSrc(id)).append("' alt=''>");
+        body.append("<img data-id=\"").append(esc(id)).append("\" src='").append(imageSrc(id)).append("' alt='' tabindex=0 role=button aria-label='View larger photo'>");
         body.append("<button type=button class=prev aria-label='Previous photo'").append(n>1?"":" hidden").append(">‹</button>");
         body.append("<button type=button class=next aria-label='Next photo'").append(n>1?"":" hidden").append(">›</button>");
         body.append("<span class=photo-count").append(n>1?"":" hidden").append(">1 / ").append(Math.max(n,1)).append("</span>");
@@ -835,12 +836,7 @@ public class PlateNotes {
     }
     static void hereButton(StringBuilder body,String id,String user){
         if(!viewingLive) return;
-        boolean mine=Items.hereMine(id,user);
-        int count=Items.hereCount(id);
-        body.append("<button type=button class=here data-id=\"").append(esc(id)).append("\" aria-pressed=").append(mine).append(">");
-        body.append(mine?"Here":"It's here");
-        if(count>0) body.append(" · ").append(count);
-        body.append("</button>");
+        body.append("<button type=button class=report data-id=\"").append(esc(id)).append("\" aria-haspopup=dialog>Report</button>");
     }
     static void stationHeading(StringBuilder body,String station,String service,String back){
         body.append("<div class=station-head><h2>").append(esc(station)).append("</h2>");
@@ -1104,6 +1100,18 @@ public class PlateNotes {
         x.getResponseHeaders().set("Location",back);
         x.sendResponseHeaders(303,-1);
         x.close();
+    }
+    static void saveReport(HttpExchange x,Map<String,String> form,String user)throws IOException{
+        String id=form.getOrDefault("id","");
+        String reason=form.getOrDefault("report","");
+        if(!safeId(id)||!knownItem(id)){json(x,400,"{\"error\":\"Unknown report\"}");return;}
+        try{
+            if("clear".equals(reason)) Items.clearReports(id);
+            else if(reason.matches("images|description|missing")) Items.saveReport(id,user,reason);
+            else {json(x,400,"{\"error\":\"Unknown report\"}");return;}
+        }
+        catch(IOException e){json(x,500,"{\"error\":\"Could not save that report\"}");return;}
+        json(x,200,"{\"ok\":true,\"report\":\""+reason+"\"}");
     }
     static void markHere(HttpExchange x,Map<String,String> form,String user)throws IOException{
         String id=form.getOrDefault("id","");
@@ -1438,6 +1446,19 @@ public class PlateNotes {
         }
         static boolean hereMine(String id,String user){
             return user!=null&&hereMap.getOrDefault(id,Set.of()).contains(date+"|"+user);
+        }
+        static void saveReport(String id,String user,String reason)throws IOException{
+            if(!safeId(id)||user==null||user.isBlank()||reason==null||!reason.matches("images|description|missing")) throw new IOException("report");
+            ensureMeta(id);
+            Files.createDirectories(dir(id));
+            Path file=dir(id).resolve("reports.properties");
+            var stored=read(file);
+            stored.setProperty(date+"|"+user,reason);
+            PlateNotes.save(stored,file);
+        }
+        static void clearReports(String id)throws IOException{
+            if(!safeId(id)) throw new IOException("report");
+            Files.deleteIfExists(dir(id).resolve("reports.properties"));
         }
         static boolean toggleHere(String id,String user)throws IOException{
             if(!safeId(id)||user==null||user.isBlank()) throw new IOException("here");
