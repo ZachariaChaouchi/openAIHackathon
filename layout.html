@@ -93,13 +93,6 @@ if(stars)stars.textContent=info.stars;
 const summary=card.querySelector('.rate summary');
 if(summary)summary.textContent=info.mine?'Your rating '+info.mine:'Rate';
 for(const radio of card.querySelectorAll('input[name=rating]'))radio.checked=radio.value===info.mine;
-if(Array.isArray(info.lines)){
-const record=plateRecord(card);
-const list=record.querySelector('ul');
-list.replaceChildren();
-for(const line of info.lines){const item=document.createElement('li');item.textContent=line;list.appendChild(item)}
-syncRecordSummary(card);
-}
 }
 const details=form.closest('details');
 if(details)details.open=false;
@@ -108,10 +101,8 @@ if(summary)summary.focus({preventScroll:true});
 }finally{if(button)button.disabled=false}
 })
 function photoNote(form){
-const shot=form.closest('.shot');
-if(!shot)return null;
-let note=shot.querySelector('.photo-note');
-if(!note){note=document.createElement('p');note.className='photo-note';note.setAttribute('role','status');shot.appendChild(note)}
+let note=form.querySelector('.photo-note');
+if(!note){note=document.createElement('p');note.className='photo-note';note.setAttribute('role','status');form.appendChild(note)}
 return note;
 }
 function setPhotoNote(form,text,bad){
@@ -120,32 +111,47 @@ if(!note)return;
 note.classList.toggle('bad',!!bad);
 note.textContent=text||'';
 }
-function recordSummary(photos,reviews){
-const bits=[];
-if(photos)bits.push(photos+' photo'+(photos===1?'':'s'));
-if(reviews)bits.push(reviews+' rating'+(reviews===1?'':'s'));
-return bits.join(' · ');
+function shotFrames(shot){return [...shot.querySelectorAll('.frames li')]}
+function showFrame(shot,index){
+const items=shotFrames(shot);
+const img=shot.querySelector('img');
+const prev=shot.querySelector('.prev');
+const next=shot.querySelector('.next');
+const remove=shot.querySelector('.remove-photo');
+const count=shot.querySelector('.photo-count');
+const n=items.length;
+if(!n){
+if(img)img.src='/item-image?id='+encodeURIComponent(shot.dataset.id||'');
+shot.dataset.index='0';
+if(prev)prev.hidden=true;
+if(next)next.hidden=true;
+if(remove)remove.hidden=true;
+if(count)count.hidden=true;
+return;
 }
-function plateRecord(card){
-let record=card.querySelector('.record');
-if(!record){
-record=document.createElement('details');
-record.className='record';
-record.innerHTML='<summary></summary><div class=record-photos></div><ul></ul>';
-card.appendChild(record);
+index=((index%n)+n)%n;
+shot.dataset.index=String(index);
+if(img)img.src=items[index].dataset.src||img.src;
+const multi=n>1;
+if(prev)prev.hidden=!multi;
+if(next)next.hidden=!multi;
+if(remove)remove.hidden=false;
+if(count){count.hidden=!multi;count.textContent=(index+1)+' / '+n}
 }
-if(!record.querySelector('.record-photos'))record.insertAdjacentHTML('beforeend','<div class=record-photos></div>');
-if(!record.querySelector('ul'))record.insertAdjacentHTML('beforeend','<ul></ul>');
-return record;
+function applyGallery(id,photos,index){
+for(const shot of document.querySelectorAll('.shot')){
+if(shot.dataset.id!==id)continue;
+const list=shot.querySelector('.frames');
+if(!list)continue;
+list.replaceChildren();
+for(const photo of photos||[]){
+const li=document.createElement('li');
+li.dataset.photo=photo.id;
+li.dataset.src=photo.url;
+list.appendChild(li);
 }
-function syncRecordSummary(card){
-const record=card.querySelector('.record');
-if(!record)return;
-const summary=record.querySelector('summary');
-const photos=record.querySelectorAll('.record-photo').length;
-const reviews=record.querySelectorAll('li').length;
-if(!photos&&!reviews){record.remove();return}
-if(summary)summary.textContent=recordSummary(photos,reviews);
+showFrame(shot,index==null?0:index);
+}
 }
 async function uploadPhoto(form,file){
 const input=form.querySelector('input[type=file]');
@@ -158,33 +164,66 @@ const data=new FormData(form);
 if(file)data.set('photo',file,'photo.jpg');
 const res=await fetch(form.action,{method:'POST',body:data,headers:{Accept:'application/json'}});
 const info=await res.json().catch(()=>({}));
-if(!res.ok||!info.picture)throw new Error(info.error||'Could not save that photo');
-const id=String(new FormData(form).get('id'));
-for(const img of document.querySelectorAll('img[data-id]'))if(img.dataset.id===id){
-img.src=info.picture;
-const card=img.closest('article.plate');
-if(!card)continue;
-const record=plateRecord(card);
-const row=document.createElement('div');
-row.className='record-photo';
-const shot=document.createElement('img');
-shot.alt='';
-shot.src=info.picture;
-const who=document.createElement('span');
-who.textContent='You · just now';
-row.append(shot,who);
-record.querySelector('.record-photos').prepend(row);
-if(card===form.closest('article.plate'))record.open=true;
-syncRecordSummary(card);
-}
-for(const other of document.querySelectorAll('form.photo'))if(String(new FormData(other).get('id'))===id){
-const label=other.querySelector('label');
-if(label?.firstChild)label.firstChild.textContent='Edit photo';
-const edit=other.querySelector('.edit-photo');
-if(edit)edit.textContent='Edit photo'}
-setPhotoNote(form,'');
+if(!res.ok||!Array.isArray(info.photos))throw new Error(info.error||'Could not save that photo');
+applyGallery(String(new FormData(form).get('id')),info.photos,0);
+setPhotoNote(form,'Saved');
 }catch(err){setPhotoNote(form,err.message||'Could not save that photo',true)}
 finally{delete form.dataset.uploading;if(input)input.value=''}
+}
+async function removeCurrentPhoto(shot){
+if(shot.dataset.removing==='1')return;
+const items=shotFrames(shot);
+const index=Number(shot.dataset.index)||0;
+const current=items[index];
+if(!current)return;
+shot.dataset.removing='1';
+try{
+const data=new FormData();
+data.set('id',shot.dataset.id||'');
+data.set('shot',current.dataset.photo||'');
+data.set('remove','1');
+const res=await fetch('/item-image',{method:'POST',body:data,headers:{Accept:'application/json'}});
+const info=await res.json().catch(()=>({}));
+if(!res.ok||!Array.isArray(info.photos))throw new Error(info.error||'Could not remove that photo');
+applyGallery(shot.dataset.id,info.photos,Math.min(index,Math.max(0,info.photos.length-1)));
+}catch(err){
+const form=shot.closest('article.plate')?.querySelector('form.photo');
+if(form)setPhotoNote(form,err.message||'Could not remove that photo',true);
+}finally{delete shot.dataset.removing}
+}
+async function markHere(button){
+if(button.dataset.saving==='1')return;
+button.dataset.saving='1';
+const previous=button.textContent;
+try{
+const data=new URLSearchParams();
+data.set('here','1');
+data.set('id',button.dataset.id||'');
+const res=await fetch(location.pathname+location.search,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},body:data});
+const info=await res.json().catch(()=>({}));
+if(!res.ok)throw new Error(info.error||'Could not save that report');
+const label=(info.here?'Here':"It's here")+(info.count?' · '+info.count:'');
+for(const other of document.querySelectorAll('button.here')){
+if(other.dataset.id!==button.dataset.id)continue;
+other.setAttribute('aria-pressed',String(!!info.here));
+other.textContent=label;
+}
+}catch(err){button.textContent=previous}
+finally{delete button.dataset.saving}
+}
+async function removeItem(button){
+if(!confirm('Remove this item from the section?'))return;
+button.disabled=true;
+try{
+const data=new URLSearchParams();
+data.set('removeitem','1');
+data.set('id',button.dataset.id||'');
+const res=await fetch(location.pathname+location.search,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},body:data});
+if(!res.ok)throw new Error('remove');
+for(const card of document.querySelectorAll('article.plate')){
+if(card.querySelector('.remove-item')?.dataset.id===button.dataset.id)card.remove();
+}
+}catch(err){button.disabled=false;button.textContent='Could not remove'}
 }
 const photoEditor=(()=>{
 let dialog,stage,canvas,session,img,crop,drag,pinch;
@@ -602,15 +641,15 @@ if(input)input.value='';
 }
 };
 })();
+function plateImage(form){
+return form.closest('article.plate')?.querySelector('.shot img')||null;
+}
 function shotHasPhoto(form){
-const img=form.closest('.shot')?.querySelector('img');
-const src=img?.getAttribute('src')||'';
-if(/(?:^|[?&])v=/.test(src))return true;
-const text=form.querySelector('label')?.firstChild?.textContent||'';
-return text==='Edit photo'||text==='Change photo';
+const src=plateImage(form)?.getAttribute('src')||'';
+return /(?:^|[?&])v=/.test(src);
 }
 async function editExisting(form){
-const img=form.closest('.shot')?.querySelector('img');
+const img=plateImage(form);
 if(!img)return;
 setPhotoNote(form,'Opening photo…');
 try{
@@ -621,22 +660,50 @@ if(!res.ok||!type.startsWith('image/')||type.includes('svg'))throw new Error('Co
 await photoEditor(new File([blob],'photo.jpg',{type}),form);
 }catch(err){setPhotoNote(form,err.message||'Could not open that photo',true)}
 }
+addEventListener('DOMContentLoaded',()=>{for(const shot of document.querySelectorAll('.shot'))showFrame(shot,Number(shot.dataset.index)||0)});
 addEventListener('click',e=>{
+const add=e.target.closest?.('button.add-item');
+if(add){
+const block=add.closest('.station-block');
+const form=block?.querySelector('form.new-item');
+if(!form)return;
+e.preventDefault();
+form.hidden=false;
+add.hidden=true;
+form.querySelector('input[name=name]')?.focus();
+return;
+}
+const here=e.target.closest?.('button.here');
+if(here){e.preventDefault();markHere(here);return}
+const drop=e.target.closest?.('button.remove-item');
+if(drop){e.preventDefault();removeItem(drop);return}
+const cycle=e.target.closest?.('.shot button');
+if(cycle){
+const shot=cycle.closest('.shot');
+if(!shot)return;
+e.preventDefault();
+if(cycle.classList.contains('remove-photo')){removeCurrentPhoto(shot);return}
+if(!cycle.classList.contains('prev')&&!cycle.classList.contains('next'))return;
+const n=shotFrames(shot).length;
+if(n<2)return;
+showFrame(shot,(Number(shot.dataset.index)||0)+(cycle.classList.contains('next')?1:-1));
+return;
+}
 if(!e.isTrusted)return;
 const button=e.target.closest?.('form.photo button.edit-photo');
 if(button){
 e.preventDefault();
 const form=button.form||button.closest('form');
-if(shotHasPhoto(form))editExisting(form);
-else form.querySelector('input[type=file]')?.click();
+form.querySelector('input[type=file]')?.click();
 return;
 }
 const img=e.target.closest?.('.shot img');
 if(!img)return;
-const form=img.closest('.shot')?.querySelector('form.photo');
-if(!form||e.target.closest('form.photo'))return;
-if(shotHasPhoto(form))editExisting(form);
-else form.querySelector('input[type=file]')?.click();
+const shot=img.closest('.shot');
+if(shot&&shotFrames(shot).length)return;
+const form=img.closest('article.plate')?.querySelector('form.photo');
+if(!form)return;
+form.querySelector('input[type=file]')?.click();
 });
 addEventListener('change',e=>{
 const input=e.target;
@@ -684,36 +751,42 @@ history.replaceState(null,'',link.getAttribute('href'));
 .shot { position:relative; height:84px; overflow:hidden; border-radius:6px; background:#efe6d4; min-width:0 }
 .plate .shot img { display:block; width:100%; height:100%; max-width:100%; object-fit:cover; object-position:center; border-radius:6px }
 .js .shot img { cursor:pointer }
-.shot .photo { position:absolute; left:4px; bottom:4px; z-index:1; width:max-content; max-width:calc(100% - 8px); margin:0; padding:0; border:0; background:transparent; display:flex; gap:4px; align-items:center }
-.shot .photo .upload { position:relative; display:inline-block; overflow:hidden; padding:3px 8px; border:1px solid #ccc6bf; border-radius:4px; background:#fffdf8eb; color:var(--ink); font:bold 12px/1.3 Arial,sans-serif; cursor:pointer }
-.shot .photo input[type=file] { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; font-size:0; cursor:pointer }
-.shot .photo button { margin:0; padding:3px 8px; font-size:12px }
-.shot .photo .edit-photo { display:none }
-.js .shot .photo .upload { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0,0,0,0); border:0; white-space:nowrap }
-.js .shot .photo .edit-photo { display:inline-block; padding:3px 8px; border:1px solid #ccc6bf; border-radius:4px; background:#fffdf8eb; color:var(--ink); font:bold 12px/1.3 Arial,sans-serif }
-.js .shot .photo button:not(.edit-photo) { display:none }
-.shot .photo-note { position:absolute; z-index:2; left:4px; right:4px; top:4px; margin:0; padding:2px 6px; border-radius:4px; background:#fffdf8eb; font-size:12px; color:#5f554a; pointer-events:none }
-.shot .photo-note:empty { display:none }
-.shot .photo-note.bad { color:var(--red) }
+.plate form.photo { position:relative; margin:6px 0 0 }
+.plate form.photo .upload { position:relative; display:inline-block; overflow:hidden; padding:4px 10px; border:1px solid #ccc6bf; border-radius:4px; background:#fff; color:var(--ink); font:bold 13px/1.3 Arial,sans-serif; cursor:pointer }
+.plate form.photo input[type=file] { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; font-size:0; cursor:pointer }
+.plate form.photo button { margin:0 0 0 4px; padding:4px 10px; font-size:13px }
+.plate form.photo .edit-photo { display:none }
+.js .plate form.photo .upload { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0,0,0,0); border:0; white-space:nowrap }
+.js .plate form.photo .edit-photo { display:inline-block; margin:0; padding:4px 10px; border:0; border-radius:4px; background:var(--red); color:#fff; font:bold 13px/1.3 Arial,sans-serif; cursor:pointer }
+.js .plate form.photo button:not(.edit-photo) { display:none }
+.plate form.photo .photo-note { margin:4px 0 0; font-size:12px; color:#5f554a }
+.plate form.photo .photo-note:empty { display:none }
+.plate form.photo .photo-note.bad { color:var(--red) }
 .plate h3 { margin:6px 0 0; font:bold 16px/1.2 var(--serif) }
 .plate .item-meta { margin:2px 0 0; font-size:12px }
 .plate form { margin:8px 0 0; padding:0; border:0; background:transparent }
 .plate fieldset { margin:0 0 8px }
 .plate fieldset label { padding:3px 6px }
 .stars { margin:2px 0 0; font-size:13px; font-weight:700; color:var(--red) }
-.record { margin-top:6px }
-.record summary { cursor:pointer; font-size:12px; font-weight:650; color:#5f554a }
-.record-photos { display:flex; flex-direction:column; gap:6px; margin-top:6px }
-.record-photo { display:flex; gap:8px; align-items:center }
-.record-photo img { width:72px; height:48px; object-fit:cover; border-radius:4px; background:#efe6d4 }
-.record-photo span, .record li { font-size:12px; color:#5f554a }
-.record ul { margin:6px 0 0; padding-left:18px }
-.record li { margin:2px 0 }
 .station-block { margin:0; padding:10px; background:#fffdf7; border:1px solid var(--rule); border-radius:10px }
 .station-block > h2 { margin:0 0 4px; font-size:20px }
 .brief .plate,.stable-grid .plate { padding:6px }
 .brief .plate .shot,.stable-grid .plate .shot { height:64px }
 .brief .plate h3,.stable-grid .plate h3 { font-size:14px }
+.station-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px }
+.station-head h2, .station-block > h2 { margin:0 0 4px }
+.station-head .add-item, .plate-actions .here, .plate-actions .remove-item { flex:none; margin-top:2px; padding:4px 8px; border:1px solid #ccc6bf; border-radius:4px; background:#fff; color:var(--ink); font:bold 12px/1.2 Arial,sans-serif; cursor:pointer }
+.plate-actions .here[aria-pressed=true] { background:#ffebbf; border-color:#996a20 }
+.station-block form.new-item { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:6px 0 0; padding:0; border:0; background:transparent }
+.station-block form.new-item input[name=name] { flex:1; min-width:120px; margin:0; padding:6px 8px }
+.plate-actions { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin-top:6px }
+.plate-actions form.photo { margin:0 }
+.shot .prev, .shot .next, .shot .remove-photo, .shot .photo-count { position:absolute; z-index:1; border:0; border-radius:4px; background:#fffdf6ee; color:var(--ink); font:bold 12px/1 Arial,sans-serif; padding:3px 6px }
+.shot .prev, .shot .next, .shot .remove-photo { cursor:pointer }
+.shot .prev { left:4px; top:50%; transform:translateY(-50%) }
+.shot .next { right:4px; top:50%; transform:translateY(-50%) }
+.shot .remove-photo { right:4px; bottom:4px }
+.shot .photo-count { left:4px; bottom:4px }
 .plate .rate { margin-top:6px }
 .plate .rate summary { display:inline-block; cursor:pointer; padding:4px 10px; border-radius:4px; background:var(--red); color:white; font:bold 13px/1.3 Arial,sans-serif; list-style:none }
 .plate .rate summary::-webkit-details-marker { display:none }
