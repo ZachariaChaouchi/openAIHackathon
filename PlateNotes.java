@@ -756,9 +756,11 @@ public class PlateNotes {
     }
     static String reviewer(HttpExchange x){
         String cookie=Optional.ofNullable(x.getRequestHeaders().getFirst("Cookie")).orElse("");
-        var match=Pattern.compile("(?:^|;\\s*)plate=([a-f0-9-]{36})(?:;|$)").matcher(cookie);
-        String user=match.find()?match.group(1):UUID.randomUUID().toString();
-        x.getResponseHeaders().add("Set-Cookie","plate="+user+"; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
+        var match=Pattern.compile("(?:^|;\\s*)plate=([a-f0-9-]{36})(?:[.]([a-f0-9]{64}))?(?:;|$)").matcher(cookie);
+        String user=UUID.randomUUID().toString();
+        if(match.find()&&(cloud==null||cloud.validCookie(match.group(1),match.group(2)))) user=match.group(1);
+        String value=cloud==null?user:user+"."+cloud.signCookie(user);
+        x.getResponseHeaders().add("Set-Cookie","plate="+value+"; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
             +(cloud!=null&&"https".equals(x.getRequestHeaders().getFirst("X-Forwarded-Proto"))?"; Secure":""));
         return user;
     }

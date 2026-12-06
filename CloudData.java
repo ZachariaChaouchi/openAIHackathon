@@ -2,6 +2,11 @@ import com.sun.net.httpserver.*;
 import java.io.*;
 import java.net.*;
 import java.nio.file.*;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 import java.sql.*;
 import java.util.*;
 
@@ -10,6 +15,7 @@ final class CloudData {
     private final Path seed;
     private final String url;
     private final Properties credentials = new Properties();
+    private final SecretKeySpec cookieKey;
     private final Set<Path> changed = new LinkedHashSet<>();
     private Connection connection;
     private long cachedVersion = -1;
@@ -26,6 +32,9 @@ final class CloudData {
         if (user.isBlank() || password.isBlank()) {
             throw new IllegalArgumentException("Cloud database credentials are required");
         }
+        byte[] key = hmac(new SecretKeySpec(password.getBytes(StandardCharsets.UTF_8), "HmacSHA256"),
+            "Hungry Terps reviewer cookie v1");
+        cookieKey = new SecretKeySpec(key, "HmacSHA256");
         credentials.setProperty("user", user);
         credentials.setProperty("password", password);
         credentials.setProperty("sslmode", "verify-full");
@@ -33,6 +42,25 @@ final class CloudData {
         credentials.setProperty("connectTimeout", "8");
         credentials.setProperty("socketTimeout", "90");
         credentials.setProperty("ApplicationName", "Hungry Terps");
+    }
+
+    private static byte[] hmac(SecretKeySpec key, String value) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(key);
+            return mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("Cookie signing unavailable", e);
+        }
+    }
+
+    String signCookie(String id) {
+        return HexFormat.of().formatHex(hmac(cookieKey, id));
+    }
+
+    boolean validCookie(String id, String signature) {
+        return signature != null && MessageDigest.isEqual(
+            hmac(cookieKey, id), HexFormat.of().parseHex(signature));
     }
 
     void initialize() throws IOException, SQLException {
