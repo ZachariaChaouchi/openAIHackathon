@@ -33,9 +33,11 @@ final class PhotoModeration {
 
     static void queue(String id) throws IOException {
         var next = copy();
+        String reviewed = "reviewed:" + PlateNotes.photoDish(id);
         for (var photo : PlateNotes.Items.photosOf(id)) {
             String key = id + "|" + photo.id();
-            if (next.getProperty(key, "retry").equals("retry")) next.setProperty(key, "pending");
+            String state = next.getProperty(key, "");
+            if (!state.equals("pending") && !state.equals(reviewed)) next.setProperty(key, "pending");
         }
         if (!next.equals(jobs)) save(next);
     }
@@ -106,7 +108,7 @@ final class PhotoModeration {
                 if (PlateNotes.Items.removePhoto(photo.item, photo.photo)) PlateNotes.mirrorCover(photo.item);
                 next.remove(key);
             }
-            case "MATCH", "UNCLEAR" -> next.setProperty(key, "reviewed");
+            case "MATCH", "UNCLEAR" -> next.setProperty(key, "reviewed:" + photo.name);
             default -> next.setProperty(key, "retry");
         }
         save(next);
