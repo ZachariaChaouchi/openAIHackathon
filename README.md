@@ -1,5 +1,5 @@
 # Hungry Terps
-Requires Java 21. Double-click Start.cmd on Windows, or run java -jar PlateNotes.jar and open http://localhost:8080. Keep the process running. On a trusted shared network a second device can open http://HOST-LAN-IP:8080 if the host firewall permits it. For hosting use the included Dockerfile and mount persistent storage at /data.
+Requires Java 21. Double-click Start.cmd on Windows, or run java -jar PlateNotes.jar and open http://localhost:8080. Keep the process running. On a trusted shared network a second device can open http://HOST-LAN-IP:8080 if the host firewall permits it. For cloud hosting, see the Supabase and Render setup below.
 
 Default mode uses UMD location 19 for Yahentamitsi, requests the College Park date, parses meal sections, station headings and official recipe links, and keeps a same-day cache. Repeat requests refresh after 30 minutes. If the source is unavailable the app reports this. For an offline demonstration run java -jar PlateNotes.jar --demo. Sample dishes and reviews are isolated from live data.
 
@@ -12,3 +12,30 @@ The recipe page researches general recipes with OpenAI, then compares them with 
 On Windows double-click StartPhotoAI.cmd and enter your own API key at the hidden prompt. Open http://localhost:18381/menu. Other launchers use OPENAI_API_KEY from the server environment. New uploads send the submitted image and dish name to OpenAI for a paid visual check before publication. Mixed plates and approximate matches are welcome. If verification fails, nothing is published. Existing photos are unaffected. Never commit keys.
 
 The Windows photo launcher checks model access and opens the menu. Restricted keys may allow Responses without model lookup. The launcher logs safe error categories and request IDs. Close the launcher to end the session.
+
+## Deploy the Java server with Supabase and Render
+
+Apply the migration in `supabase/migrations/` to the Supabase project, then
+set a strong password for its `hungry_terps_app` database role. The role can
+access the app's private schema only. Keep the password in the hosting
+service's secret settings.
+
+Deploy the Dockerfile as a single Render web service. Point the HTTP health
+check at `/healthz`. The server listens on the `PORT` supplied by Render.
+
+| Environment variable | Value |
+| --- | --- |
+| `SUPABASE_JDBC_URL` | Supabase **Session pooler** JDBC URL, such as `jdbc:postgresql://<pooler-host>:5432/postgres` |
+| `SUPABASE_DB_USER` | `hungry_terps_app.<project-ref>` |
+| `SUPABASE_DB_PASSWORD` | The app role password, stored as a secret |
+| `OPENAI_API_KEY` | Optional server secret. Needed for new photo verification and AI recipe research. |
+
+The first cloud start imports the bundled `plate-data` snapshot if the
+database is empty. Later starts restore from Supabase without reimporting the
+snapshot. The app saves uploaded photos, item edits, ratings, and reports
+before returning success. The original browser cookie identifies the creator
+of a community item and the uploader of a photo.
+
+To run just the import with the same cloud environment variables, build the
+Docker image and run its Java command with the `--seed-only` flag. The app
+verifies the pooler hostname using the bundled [Supabase database CA](https://supabase.com/docs/guides/platform/ssl-enforcement).

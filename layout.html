@@ -156,7 +156,7 @@ if(img)img.src=items[index].dataset.src||img.src;
 const multi=n>1;
 if(prev)prev.hidden=!multi;
 if(next)next.hidden=!multi;
-if(remove)remove.hidden=false;
+if(remove)remove.hidden=items[index].dataset.mine!=='1';
 if(count){count.hidden=!multi;count.textContent=(index+1)+' / '+n}
 }
 function applyGallery(id,photos,index){
@@ -169,6 +169,7 @@ for(const photo of photos||[]){
 const li=document.createElement('li');
 li.dataset.photo=photo.id;
 li.dataset.src=photo.url;
+li.dataset.mine=photo.mine?'1':'0';
 list.appendChild(li);
 }
 showFrame(shot,index==null?0:index);

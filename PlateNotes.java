@@ -16,7 +16,12 @@ public class PlateNotes {
     static final ZoneId ZONE=ZoneId.of("America/New_York");
     static final String SOURCE="https://nutrition.umd.edu/";
     static final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
-    static final Path data=Path.of(System.getenv().getOrDefault("DATA_DIR","plate-data"));
+    static Path data=Path.of(System.getenv().getOrDefault("DATA_DIR","plate-data"));
+    static CloudData cloud;
+    static void changed(Path file){if(cloud!=null) cloud.changed(file);}
+    static void deleteDataFile(Path file)throws IOException{
+        if(Files.deleteIfExists(file)) changed(file);
+    }
     static final Properties reviews=new Properties();
     static final Properties photos=new Properties();
     static final int PHOTO_LIMIT=8*1024*1024;
@@ -68,8 +73,10 @@ public class PlateNotes {
     }
     static void save(Properties p,Path dest)throws IOException{
         Path tmp=Files.createTempFile(data,"save",".tmp");
-        try(var os=Files.newOutputStream(tmp)){p.store(os,null);}
-        Files.move(tmp,dest,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+        try{
+            try(var os=Files.newOutputStream(tmp)){p.store(os,null);}
+            moveIntoPlace(tmp,dest);
+        }finally{Files.deleteIfExists(tmp);}
     }
     static Properties read(Path file)throws IOException{
         var p=new Properties();
@@ -438,7 +445,11 @@ public class PlateNotes {
             if("1".equals(form.getOrDefault("here",""))){markHere(x,form,user);return;}
             if("1".equals(form.getOrDefault("removeitem",""))){
                 if(!viewingLive){respond(x,400,"Remove items on today's menu");return;}
-                removeMenuItem(x,form);return;
+                removeMenuItem(x,form,user);return;
+            }
+            if("1".equals(form.get("edititem"))){
+                if(!viewingLive){respond(x,400,"Edit items on today's menu");return;}
+                editMenuItem(x,form,user);return;
             }
             String rating=form.getOrDefault("rating","");
             String target=selected;
@@ -665,14 +676,21 @@ public class PlateNotes {
         String name=Items.isCustom(dish.id)?dish.name:item!=null&&!item.name.isBlank()?item.name:dish.name;
         var view=ratingView(dish.id,user);
         body.append("<article class=plate>");
-        shot(body,dish.id);
+        shot(body,dish.id,user);
         body.append("<h3>").append(esc(name)).append("</h3>");
         if(!meta.isBlank()) body.append("<p class=item-meta>").append(esc(meta)).append("</p>");
         rateBox(body,key(dish),view,back);
         body.append("<div class=plate-actions>");
         photoForm(body,dish.id,back);
         hereButton(body,dish.id,user);
-        if(Items.isCustom(dish.id)) body.append("<button type=button class=remove-item data-id=\"").append(esc(dish.id)).append("\">Remove</button>");
+        if(viewingLive&&Items.ownsCustom(dish.id,user)){
+            body.append("<details><summary>Edit item</summary><form method=post action=\"").append(esc(back))
+                .append("\"><input type=hidden name=edititem value=1><input type=hidden name=id value=\"")
+                .append(esc(dish.id)).append("\"><input type=hidden name=back value=\"").append(esc(back))
+                .append("\"><label>Dish name <input name=name maxlength=80 required value=\"")
+                .append(esc(name)).append("\"></label><button>Save changes</button></form></details>");
+            body.append("<button type=button class=remove-item data-id=\"").append(esc(dish.id)).append("\">Remove</button>");
+        }
         body.append("</div></article>");
     }
     static void rateBox(StringBuilder body,String dishKey,RatingView view,String back){
@@ -686,7 +704,7 @@ public class PlateNotes {
         String service=service(meta);
         var view=ratingView(imageId,user);
         body.append("<article class=plate>");
-        shot(body,imageId);
+        shot(body,imageId,user);
         body.append("<h3>").append(esc(title)).append("</h3>");
         if(!meta.isBlank()) body.append("<p class=item-meta>").append(esc(meta)).append("</p>");
         rateBox(body,date+"|"+service+"|Chef's Corner|"+imageId,view,back);
@@ -740,7 +758,8 @@ public class PlateNotes {
         String cookie=Optional.ofNullable(x.getRequestHeaders().getFirst("Cookie")).orElse("");
         var match=Pattern.compile("(?:^|;\\s*)plate=([a-f0-9-]{36})(?:;|$)").matcher(cookie);
         String user=match.find()?match.group(1):UUID.randomUUID().toString();
-        x.getResponseHeaders().add("Set-Cookie","plate="+user+"; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000");
+        x.getResponseHeaders().add("Set-Cookie","plate="+user+"; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000"
+            +(cloud!=null&&"https".equals(x.getRequestHeaders().getFirst("X-Forwarded-Proto"))?"; Secure":""));
         return user;
     }
     static Dish findNamed(String name){
@@ -822,7 +841,7 @@ public class PlateNotes {
     }
     static String imageSrc(String id){return pictureUrl(id).replace("&","&amp;");}
     static String imageSrc(String id,String photo){return pictureUrl(id,photo).replace("&","&amp;");}
-    static void shot(StringBuilder body,String id){
+    static void shot(StringBuilder body,String id,String user){
         var photos=Items.photosOf(id);
         int n=photos.size();
         body.append("<div class=shot data-id=\"").append(esc(id)).append("\" data-index=0>");
@@ -830,9 +849,10 @@ public class PlateNotes {
         body.append("<button type=button class=prev aria-label='Previous photo'").append(n>1?"":" hidden").append(">‹</button>");
         body.append("<button type=button class=next aria-label='Next photo'").append(n>1?"":" hidden").append(">›</button>");
         body.append("<span class=photo-count").append(n>1?"":" hidden").append(">1 / ").append(Math.max(n,1)).append("</span>");
-        body.append("<button type=button class=remove-photo aria-label='Remove photo'").append(n==0?" hidden":"").append(">Remove</button>");
+        body.append("<button type=button class=remove-photo aria-label='Remove photo'").append(n==0||!photos.getFirst().user.equals(user)?" hidden":"").append(">Remove</button>");
         body.append("<ol class=frames hidden>");
-        for(Items.Photo photo:photos) body.append("<li data-photo=\"").append(esc(photo.id)).append("\" data-src='").append(imageSrc(id,photo.id)).append("'></li>");
+        for(Items.Photo photo:photos) body.append("<li data-photo=\"").append(esc(photo.id)).append("\" data-src='")
+            .append(imageSrc(id,photo.id)).append("' data-mine='").append(photo.user.equals(user)?"1":"0").append("'></li>");
         body.append("</ol></div>");
     }
     static void hereButton(StringBuilder body,String id,String user){
@@ -1161,31 +1181,35 @@ public class PlateNotes {
             if(saved==null||!readablePhoto(Items.file(id,saved.id))) throw new IOException("photo");
         }catch(IOException e){photoResult(x,500,null,"Could not save that photo",back);return;}
         try{mirrorCover(id);}catch(IOException ignored){}
-        photoResult(x,200,pictureUrl(id,saved.id),null,back,galleryExtra(id));
+        photoResult(x,200,pictureUrl(id,saved.id),null,back,galleryExtra(id,user));
         }
     }
     static void removeSavedPhoto(HttpExchange x,String id,String shotId,String back)throws IOException{
         if(!safeId(id)||!knownItem(id)||!safeId(shotId)){photoResult(x,400,null,"Unknown photo",back);return;}
+        String user=reviewer(x);
+        var photo=Items.find(id,shotId);
+        if(photo!=null&&!photo.user.equals(user)){photoResult(x,403,null,"Only the uploader can remove this photo",back);return;}
         try{
             if(!Items.removePhoto(id,shotId)){photoResult(x,404,null,"Unknown photo",back);return;}
             mirrorCover(id);
         }catch(IOException e){photoResult(x,500,null,"Could not remove that photo",back);return;}
         var left=Items.photosOf(id);
-        photoResult(x,200,left.isEmpty()?"/item-image?id="+enc(id):pictureUrl(id),null,back,galleryExtra(id));
+        photoResult(x,200,left.isEmpty()?"/item-image?id="+enc(id):pictureUrl(id),null,back,galleryExtra(id,user));
     }
-    static String galleryExtra(String id){
+    static String galleryExtra(String id,String user){
         var list=Items.photosOf(id);
         var out=new StringBuilder("\"photos\":[");
         for(int i=0;i<list.size();i++){
             if(i>0) out.append(',');
             var photo=list.get(i);
-            out.append("{\"id\":\"").append(jsonEsc(photo.id)).append("\",\"url\":\"").append(jsonEsc(pictureUrl(id,photo.id))).append("\"}");
+            out.append("{\"id\":\"").append(jsonEsc(photo.id)).append("\",\"url\":\"").append(jsonEsc(pictureUrl(id,photo.id))).append("\",\"mine\":").append(photo.user.equals(user)).append('}');
         }
         return out.append(']').toString();
     }
     static void moveIntoPlace(Path tmp,Path dest)throws IOException{
         try{Files.move(tmp,dest,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
-        catch(IOException e){Files.move(tmp,dest,StandardCopyOption.REPLACE_EXISTING);}
+        catch(AtomicMoveNotSupportedException e){Files.move(tmp,dest,StandardCopyOption.REPLACE_EXISTING);}
+        changed(dest);
     }
     static void mirrorCover(String id)throws IOException{
         if(!safeId(id)) return;
@@ -1194,7 +1218,7 @@ public class PlateNotes {
         Path dest=photoFile(id);
         if(cover==null){
             for(String field:List.of("status","type","user","time","photo")) photos.remove(id+"."+field);
-            if(dest!=null) Files.deleteIfExists(dest);
+            if(dest!=null) deleteDataFile(dest);
             save(photos,photoMeta());
             return;
         }
@@ -1239,7 +1263,7 @@ public class PlateNotes {
         String reason=form.getOrDefault("report","");
         if(!safeId(id)||!knownItem(id)){json(x,400,"{\"error\":\"Unknown report\"}");return;}
         try{
-            if("clear".equals(reason)) Items.clearReports(id);
+            if("clear".equals(reason)) Items.clearReport(id,user);
             else if(reason.matches("images|description|missing")) Items.saveReport(id,user,reason);
             else {json(x,400,"{\"error\":\"Unknown report\"}");return;}
         }
@@ -1254,10 +1278,20 @@ public class PlateNotes {
         catch(IOException e){json(x,500,"{\"error\":\"Could not save that report\"}");return;}
         json(x,200,"{\"here\":"+on+",\"count\":"+Items.hereCount(id)+"}");
     }
-    static void removeMenuItem(HttpExchange x,Map<String,String> form)throws IOException{
+    static void editMenuItem(HttpExchange x,Map<String,String> form,String user)throws IOException{
+        String id=form.getOrDefault("id","");
+        String name=cleanName(form.get("name"));
+        if(!Items.ownsCustom(id,user)){respond(x,403,"Only the creator can edit this item");return;}
+        if(name.isBlank()){respond(x,400,"Enter a dish name");return;}
+        Items.renameCustom(id,name);
+        x.getResponseHeaders().set("Location",safeBack(form.getOrDefault("back","/menu")));
+        x.sendResponseHeaders(303,-1);
+        x.close();
+    }
+    static void removeMenuItem(HttpExchange x,Map<String,String> form,String user)throws IOException{
         String id=form.getOrDefault("id","");
         String back=safeBack(form.getOrDefault("back","/menu"));
-        if(!Items.isCustom(id)){respond(x,400,"Unknown item");return;}
+        if(!Items.ownsCustom(id,user)){respond(x,403,"Only the creator can remove this item");return;}
         try{Items.deleteCustom(id);forgetItemReviews(id);}
         catch(IOException e){respond(x,500,"Could not remove that item");return;}
         try{mirrorCover(id);}catch(IOException ignored){}
@@ -1495,12 +1529,12 @@ public class PlateNotes {
             try{writePhotos(itemId);}
             catch(IOException e){
                 list.remove(saved);
-                Files.deleteIfExists(dest);
+                deleteDataFile(dest);
                 throw e;
             }
             if(!"published".equals(read(dir(itemId).resolve("photos.properties")).getProperty(photoId+".status"))){
                 list.remove(saved);
-                Files.deleteIfExists(dest);
+                deleteDataFile(dest);
                 try{writePhotos(itemId);}catch(IOException ignored){}
                 throw new IOException("photo");
             }
@@ -1517,11 +1551,23 @@ public class PlateNotes {
             try{writePhotos(itemId);}
             catch(IOException e){list.add(doomed);throw e;}
             Path path=file(itemId,photoId);
-            if(path!=null) Files.deleteIfExists(path);
+            if(path!=null) deleteDataFile(path);
             if(list.isEmpty()) photoMap.remove(itemId);
             return true;
         }
         static boolean isCustom(String id){var rec=records.get(id);return rec!=null&&rec.custom;}
+        static boolean ownsCustom(String id,String user){
+            var rec=records.get(id);
+            return rec!=null&&rec.custom&&!rec.user.isBlank()&&rec.user.equals(user);
+        }
+        static void renameCustom(String id,String name)throws IOException{
+            var rec=records.get(id);
+            String oldName=rec.name, oldImage=rec.image;
+            rec.name=name;
+            rec.image=artKind(name);
+            try{writeRecord(id,rec);}
+            catch(IOException e){rec.name=oldName;rec.image=oldImage;throw e;}
+        }
         static boolean customTarget(String target){
             var parts=target.split("\\|",-1);
             if(parts.length<4||!date.equals(parts[0])) return false;
@@ -1543,10 +1589,11 @@ public class PlateNotes {
         static Dish addCustom(String service,String station,String name,String user)throws IOException{
             String id;
             do{id="c"+UUID.randomUUID().toString().replace("-","").substring(0,12);}while(records.containsKey(id)||!safeId(id));
-            var rec=records.computeIfAbsent(id,k->new Rec());
+            var rec=new Rec();
             rec.name=name;rec.station=station;rec.image=artKind(name);rec.meal=service;rec.user=user==null?"":user;rec.custom=true;
             if(date!=null&&!date.isBlank()) rec.seen.add(date);
             writeRecord(id,rec);
+            records.put(id,rec);
             return new Dish(service,station,id,name);
         }
         static void deleteCustom(String id)throws IOException{
@@ -1557,7 +1604,10 @@ public class PlateNotes {
             if(!dir.startsWith(root)) throw new IOException("item");
             if(Files.exists(dir)){
                 try(var walk=Files.walk(dir)){
-                    for(Path path:walk.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(path);
+                    for(Path path:walk.sorted(Comparator.reverseOrder()).toList()){
+                        if(Files.isDirectory(path)) Files.deleteIfExists(path);
+                        else deleteDataFile(path);
+                    }
                 }
             }
             records.remove(id);
@@ -1589,9 +1639,13 @@ public class PlateNotes {
             stored.setProperty(date+"|"+user,reason);
             PlateNotes.save(stored,file);
         }
-        static void clearReports(String id)throws IOException{
+        static void clearReport(String id,String user)throws IOException{
             if(!safeId(id)) throw new IOException("report");
-            Files.deleteIfExists(dir(id).resolve("reports.properties"));
+            Path path=dir(id).resolve("reports.properties");
+            var stored=read(path);
+            if(stored.remove(date+"|"+user)==null) return;
+            if(stored.isEmpty()) deleteDataFile(path);
+            else PlateNotes.save(stored,path);
         }
         static boolean toggleHere(String id,String user)throws IOException{
             if(!safeId(id)||user==null||user.isBlank()) throw new IOException("here");
@@ -1610,7 +1664,7 @@ public class PlateNotes {
         static Photo addPhoto(String itemId,byte[] bytes,String mime,String user)throws IOException{
             return storePhoto(itemId,UUID.randomUUID().toString().replace("-",""),bytes,mime,user,Instant.now().toString(),"published");
         }
-        static void addReview(String id,String day,String meal,String station,String user,String rating,boolean stamp){
+        static void addReview(String id,String day,String meal,String station,String user,String rating,boolean stamp)throws IOException{
             if(!safeId(id)||user==null||user.isBlank()||rating==null||!rating.matches("[1-5]")) return;
             ensureMeta(id);
             var list=reviewMap.computeIfAbsent(id,k->new ArrayList<>());
@@ -1620,13 +1674,15 @@ public class PlateNotes {
                 if(!review.user.equals(user)||!review.day.equals(day)||!review.meal.equals(meal)||!review.station.equals(station)) continue;
                 if(review.rating.equals(rating)&&( !stamp||review.time.equals(time))) return;
                 list.set(i,new Review(day,meal,station,user,rating,stamp?time:review.time));
-                try{writeReviews(id);}catch(IOException ignored){}
+                try{writeReviews(id);}
+                catch(IOException e){list.set(i,review);throw e;}
                 return;
             }
             list.add(new Review(day,meal,station,user,rating,time));
-            try{writeReviews(id);}catch(IOException ignored){}
+            try{writeReviews(id);}
+            catch(IOException e){list.removeLast();throw e;}
         }
-        static void importLegacy(){
+        static void importLegacy()throws IOException{
             var ids=new LinkedHashSet<String>();
             for(String key:photos.stringPropertyNames()){
                 int dot=key.indexOf('.');
@@ -1808,22 +1864,83 @@ public class PlateNotes {
         x.getResponseHeaders().set("Content-Type","text/html; charset=utf-8");x.getResponseHeaders().set("Cache-Control","no-store");
         x.sendResponseHeaders(status,b.length);try(var out=x.getResponseBody()){out.write(b);}
     }
-    public static void main(String[] args)throws Exception{
-        boolean interactive=Arrays.asList(args).contains("--connect");
-        if(interactive&&!promptForKey())return;
-        demo=Arrays.asList(args).contains("--demo");Files.createDirectories(data);
+    static void loadData()throws IOException{
+        Files.createDirectories(data);
+        reviews.clear();
+        photos.clear();
+        Catalogue.items.clear();
+        Catalogue.dirty=false;
+        Items.records.clear();
+        Items.photoMap.clear();
+        Items.reviewMap.clear();
+        Items.hereMap.clear();
+        date="";
+        previous=List.of();
+        dishes=List.of();
+        changes=List.of();
+        retry=Instant.MIN;
         reviews.putAll(read(data.resolve(demo?"demo-reviews.properties":"reviews.properties")));
         photos.putAll(read(photoMeta()));
         Catalogue.load();
         Items.load();
-        Items.importLegacy();
-        if(!demo) Catalogue.backfill();
-        try{Catalogue.save();}catch(IOException ignored){}
+    }
+    static void cloudRequest(HttpExchange x)throws Exception{
+        synchronized(PlateNotes.class){
+            try{
+                cloud.begin();
+                if(cloud.restore()) loadData();
+                handle(cloud.committingExchange(x));
+            }finally{cloud.finish();}
+        }
+    }
+    public static void main(String[] args)throws Exception{
+        var options=Arrays.asList(args);
+        boolean interactive=options.contains("--connect");
+        if(interactive&&!promptForKey())return;
+        demo=options.contains("--demo");
+        String url=System.getenv().getOrDefault("SUPABASE_JDBC_URL","");
+        if(!demo&&!url.isBlank()){
+            if(!url.startsWith("jdbc:postgresql://")||url.contains("?"))
+                throw new IllegalArgumentException("Use a PostgreSQL JDBC URL without connection parameters");
+            Path seed=Path.of(System.getenv().getOrDefault("SEED_DATA_DIR",data.toString()));
+            data=Files.createTempDirectory("hungry-terps-cache-");
+            cloud=new CloudData(data,seed,url,System.getenv().getOrDefault("SUPABASE_DB_USER",""),
+                System.getenv().getOrDefault("SUPABASE_DB_PASSWORD",""));
+            cloud.initialize();
+            if(options.contains("--seed-only")){System.out.println("Supabase seed is ready");return;}
+            try{
+                cloud.begin();
+                cloud.restore();
+                loadData();
+                Items.importLegacy();
+                Catalogue.backfill();
+                Catalogue.save();
+                cloud.commit();
+            }finally{cloud.finish();}
+        }else{
+            if(options.contains("--seed-only")||!demo&&Boolean.parseBoolean(System.getenv("CLOUD_REQUIRED")))
+                throw new IllegalStateException("Set SUPABASE_JDBC_URL to run in cloud mode");
+            loadData();
+            Items.importLegacy();
+            if(!demo) Catalogue.backfill();
+            try{Catalogue.save();}catch(IOException ignored){}
+        }
         try(var in=PlateNotes.class.getResourceAsStream("/layout.html")){layout=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
         try(var in=PlateNotes.class.getResourceAsStream("/recipes.html")){recipePage=new String(in.readAllBytes(),StandardCharsets.UTF_8);}
         int port=Integer.parseInt(System.getenv().getOrDefault("PORT","8080"));
         var server=HttpServer.create(new InetSocketAddress(port),32);
-        server.createContext("/",x->{try{handle(x);}catch(Exception e){e.printStackTrace();respond(x,500,"Could not complete request");}});
+        server.createContext("/",x->{
+            try{
+                String path=x.getRequestURI().getPath();
+                if(path.equals("/healthz")&&x.getRequestMethod().equals("GET")) respond(x,200,"OK");
+                else if(cloud!=null&&!path.equals("/recipe-research")) cloudRequest(x);
+                else handle(x);
+            }catch(Exception e){
+                e.printStackTrace();
+                if(x.getResponseCode()<0) respond(x,500,"Could not complete request");
+                else x.close();
+            }
+        });
         server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
         server.start();System.out.println("Hungry Terps: http://localhost:"+port);
         if(interactive&&java.awt.Desktop.isDesktopSupported()){

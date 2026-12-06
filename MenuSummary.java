@@ -9,7 +9,7 @@ import java.util.regex.*;
 
 class MenuSummary {
     static String describe(String facts, Path data) {
-        String key=PlateNotes.apiKey;
+        String key=System.getenv("OPENAI_API_KEY");
         try {
             String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(facts.getBytes(StandardCharsets.UTF_8)));
             Path cache=data.resolve("summary-"+hash+".txt");
@@ -26,6 +26,7 @@ class MenuSummary {
             if(!text.find()) return "";
             String summary=text.group(1).replace("\\n"," ").replace("\\\"","\"");
             Files.writeString(cache,summary);
+            PlateNotes.changed(cache);
             return summary;
         } catch(Exception ignored){return "";}
     }
