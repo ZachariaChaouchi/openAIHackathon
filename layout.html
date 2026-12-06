@@ -59,6 +59,27 @@ footer { margin-top:35px; border-top:3px double var(--rule); padding:15px 0 }
 .hall{display:flex;align-items:center;gap:10px}nav a,.filters button,.ideas button{background:white;color:var(--ink);border:1px solid #ccc6bf;font-weight:650}a{color:#9d1027}nav .active,button{background:var(--red);border-color:var(--red);color:white}button:hover,nav a:hover,.row:hover{box-shadow:0 0 0 2px var(--gold)}.controls,.recipebox{background:white;border:1px solid #d9d4cb;border-top:5px solid var(--red);padding:20px;border-radius:10px}.controls{display:flex;align-items:end;justify-content:space-between;gap:14px;flex-wrap:wrap}label{font-weight:650}input[type=search],#query{display:block;width:100%;padding:12px;margin-top:5px;border:1px solid #857e76;border-radius:6px;font:inherit}.filters,.ideas{display:flex;gap:6px;flex-wrap:wrap}.filters button[aria-pressed=true]{background:var(--ink);color:white}.station{background:white;border:1px solid #ddd7cb;padding:20px;margin:14px 0;border-radius:12px}.station h2{margin:0 0 14px}.columns{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:20px}.group h3{font:750 14px/1.4 Arial;margin:0;padding:8px 12px;background:#ffdf75;border-radius:5px}.group[data-kind=Removed] h3{background:#f4dedf}.group small{color:inherit;float:right}.dish{padding:9px 12px;border-bottom:1px solid #eee}.recipebox button{margin-top:12px}.ideas button{padding:7px 12px}.recipeout{white-space:pre-line}.recipeout h2{margin-top:0}[hidden]{display:none!important}:focus-visible{outline:3px solid #9d1027;outline-offset:3px}
 </style>
 <script>
+(function(){
+try{
+var nav=performance.getEntriesByType&&performance.getEntriesByType('navigation')[0];
+if(nav&&nav.type==='reload'){
+var url=new URL(location.href);
+if(url.searchParams.has('day')){url.searchParams.delete('day');location.replace(url)}
+}
+}catch(e){}
+})();
+function snapToCurrentDate(){
+var bar=document.querySelector('[data-today]');
+if(!bar)return;
+var now=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+if(now===bar.getAttribute('data-today'))return;
+var url=new URL(location.href);
+url.searchParams.delete('day');
+if(url.href===location.href)location.reload();
+else location.replace(url);
+}
+addEventListener('DOMContentLoaded',function(){snapToCurrentDate();setInterval(snapToCurrentDate,60000)});
+addEventListener('pageshow',function(e){if(e.persisted)snapToCurrentDate()});
 document.documentElement.classList.add('js');
 addEventListener('DOMContentLoaded',()=>{
 const find=document.querySelector('#find');if(!find)return;
@@ -724,6 +745,15 @@ const panels=document.querySelectorAll('.meal-panel');
 if(!panels.length)return;
 e.preventDefault();
 const meal=link.dataset.meal;
+const dayMeal=document.querySelector('form.day-pick input[name=meal]');
+if(dayMeal)dayMeal.value=meal;
+if(location.pathname==='/'||location.pathname==='/menu'){
+for(const jump of document.querySelectorAll('.day-bar a')){
+const url=new URL(jump.getAttribute('href'),location.origin);
+url.searchParams.set('meal',meal);
+jump.setAttribute('href',url.pathname+url.search);
+}
+}
 for(const panel of panels)panel.hidden=panel.dataset.meal!==meal;
 for(const tab of link.parentElement.querySelectorAll('a')){
 const on=tab===link;
@@ -732,8 +762,58 @@ if(on)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-cur
 }
 history.replaceState(null,'',link.getAttribute('href'));
 })
+addEventListener('DOMContentLoaded',()=>{
+const pick=document.querySelector('.hall-pick');
+if(!pick)return;
+const select=pick.querySelector('select');
+const trigger=pick.querySelector('.hall-trigger');
+const list=pick.querySelector('.hall-list');
+if(!select||!trigger||!list)return;
+const options=[...list.querySelectorAll('[role=option]')];
+const label=pick.querySelector('label');
+select.tabIndex=-1;
+select.setAttribute('aria-hidden','true');
+if(label)label.removeAttribute('for');
+const shut=()=>{list.hidden=true;trigger.setAttribute('aria-expanded','false')};
+const open=()=>{
+list.hidden=false;
+trigger.setAttribute('aria-expanded','true');
+(options.find(o=>o.getAttribute('aria-selected')==='true')||options[0])?.focus();
+};
+function choose(opt){
+const value=opt?.dataset.value;
+if(!value||value===select.value){shut();trigger.focus();return}
+select.value=value;
+select.form.submit();
+}
+trigger.addEventListener('click',()=>{if(list.hidden)open();else shut()});
+trigger.addEventListener('keydown',e=>{
+if(e.key==='ArrowDown'||e.key==='ArrowUp'||e.key==='Enter'||e.key===' '){e.preventDefault();open()}
+});
+list.addEventListener('keydown',e=>{
+const i=options.indexOf(document.activeElement);
+if(e.key==='Escape'){e.preventDefault();shut();trigger.focus()}
+else if(e.key==='ArrowDown'){e.preventDefault();options[Math.min(options.length-1,Math.max(0,i)+1)]?.focus()}
+else if(e.key==='ArrowUp'){e.preventDefault();options[Math.max(0,i-1)]?.focus()}
+else if(e.key==='Home'){e.preventDefault();options[0]?.focus()}
+else if(e.key==='End'){e.preventDefault();options.at(-1)?.focus()}
+else if((e.key==='Enter'||e.key===' ')&&i>=0){e.preventDefault();choose(options[i])}
+});
+list.addEventListener('click',e=>{const opt=e.target.closest?.('[role=option]');if(opt)choose(opt)});
+pick.addEventListener('focusout',e=>{if(!pick.contains(e.relatedTarget))shut()});
+addEventListener('click',e=>{if(!pick.contains(e.target))shut()});
+});
 </script>
 <style>
+.day-bar { margin:0 0 14px }
+.day-moves { display:flex; flex-wrap:wrap; align-items:center; gap:8px }
+.day-bar a { padding:9px 14px; text-decoration:none; font-weight:650; border:1px solid #ccc6bf; border-radius:4px; background:#fff; color:var(--ink) }
+.day-bar a.today { background:var(--ink); color:#fff; border-color:var(--ink) }
+.day-bar a:hover { box-shadow:0 0 0 2px var(--gold) }
+form.day-pick { display:flex; align-items:center; gap:8px; margin:0; padding:0; border:0; background:transparent }
+form.day-pick label { display:flex; align-items:center; gap:8px; margin:0 }
+form.day-pick input[type=date] { margin:0; padding:8px 10px; border:1px solid #857e76; border-radius:6px; font:inherit; background:#fff; color:var(--ink) }
+.day-note { margin:8px 0 0; color:#5f554a }
 .brief-cover { margin-top:8px;padding:8px 14px 10px;background:#27221f;color:#fffaf0;border-left:6px solid #ffca28;border-radius:4px }
 .brief-cover small { color:#ffdc70 }
 .brief-cover h1 { margin:0;font-size:clamp(22px,3.4vw,32px);letter-spacing:-.04em }
@@ -828,4 +908,32 @@ dialog.photo-editor::backdrop { background:rgba(40,37,31,.62) }
 a.dish { display:block; color:inherit; text-decoration:none }
 a.dish:hover { background:#fff6df }
 .stable-grid a { font-weight:650 }
+form.hall { display:block; width:max-content; max-width:100%; margin:0 0 6px; padding:0; border:0; background:transparent }
+.hall-pick { position:relative; display:flex; align-items:center; gap:12px; width:max-content; max-width:100%; padding:5px 6px 5px 16px; border:1px solid #dccfb8; border-radius:999px; background:linear-gradient(180deg,#fffefb 0%,#f6efe2 100%); box-shadow:inset 0 1px 0 #fff, 0 8px 20px #58352412 }
+.hall-pick:hover,.hall-pick:focus-within { border-color:#b4533a; box-shadow:inset 0 1px 0 #fff, 0 0 0 3px #ffca2873, 0 10px 24px #58352416 }
+form.hall label,.hall-kicker { flex:none; margin:0; padding:2px 12px 2px 0; border-right:1px solid #e4d8c6; font:bold 11px/1 'IBM Plex Mono',ui-monospace,monospace; letter-spacing:.14em; text-transform:uppercase; color:#8d3b28 }
+form.hall select { appearance:none; -webkit-appearance:none; min-width:12rem; margin:0; padding:8px 40px 8px 2px; border:0; border-radius:999px; background:transparent url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='16' fill='%23a72c21'/><path d='M11,14.2 L16,19.2 L21,14.2' fill='none' stroke='%23ffc956' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/></svg>") right center/32px no-repeat; color:var(--ink); font:italic 600 22px/1 Georgia,'Times New Roman',serif; letter-spacing:-.03em; cursor:pointer }
+form.hall button.hall-trigger { display:none; align-items:center; gap:12px; width:max-content; max-width:100%; margin:0; padding:5px 6px 5px 16px; border:0; border-radius:999px; background:transparent; color:var(--ink); box-shadow:none; font:inherit; text-align:left; cursor:pointer }
+.js .hall-pick { gap:0; padding:0 }
+.js form.hall label,.js form.hall select { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap; border:0 }
+.js form.hall button.hall-trigger { display:flex }
+.hall-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:italic 600 22px/1.1 Georgia,'Times New Roman',serif; letter-spacing:-.03em }
+.hall-name::before { content:""; display:inline-block; width:8px; height:8px; margin:0 10px 2px 0; border-radius:50%; background:#ffc956; box-shadow:0 0 0 3px #a72c211c; vertical-align:middle }
+.hall-chevron { flex:none; width:32px; height:32px; border-radius:50%; background:#a72c21 url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M11,14.2 L16,19.2 L21,14.2' fill='none' stroke='%23ffc956' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/></svg>") center/32px no-repeat; transition:transform .18s ease }
+.hall-trigger[aria-expanded=true] .hall-chevron { transform:rotate(180deg) }
+.hall-list { position:absolute; z-index:40; top:calc(100% + 8px); left:0; min-width:100%; margin:0; padding:6px; list-style:none; background:#fffdf8; border:1px solid #e3d7c4; border-radius:18px; box-shadow:0 18px 44px #3a2a1a2b, inset 0 1px 0 #fff }
+.hall-list li { display:flex; align-items:center; justify-content:space-between; gap:18px; margin:0; padding:10px 14px; border-radius:12px; cursor:pointer; font:italic 18px/1.2 Georgia,'Times New Roman',serif; letter-spacing:-.02em; color:var(--ink) }
+.hall-list li+li { margin-top:2px }
+.hall-list li:hover,.hall-list li:focus { background:#f7f0e3 }
+.hall-list li[aria-selected=true] { background:#fff3cf; color:#8d2418 }
+.hall-list li[aria-selected=true]::after { content:""; width:8px; height:8px; border-radius:50%; background:#ffc956; box-shadow:0 0 0 4px #a72c2120; flex:none }
+.hall-list li:focus-visible { outline-offset:-2px }
+@media (prefers-reduced-motion:no-preference) {
+  .hall-list:not([hidden]) { animation:hall-drop .16s ease }
+}
+@keyframes hall-drop { from { opacity:0; transform:translateY(-6px) } to { opacity:1; transform:none } }
+@media (max-width:620px) {
+  form.hall,.hall-pick,form.hall button.hall-trigger { width:100% }
+  .hall-name { font-size:18px }
+}
 </style>

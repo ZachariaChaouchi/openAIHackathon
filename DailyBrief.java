@@ -147,7 +147,8 @@ final class DailyBrief {
         for(var entry:week.entrySet()) PlateNotes.Catalogue.note(entry.getValue(),entry.getKey().toString());
         PlateNotes.Catalogue.note(menu,today.toString());
         try{PlateNotes.Catalogue.save();}catch(java.io.IOException ignored){}
-        body.append("<p>Today · ").append(week.size()).append(" of 7 previous menus checked</p>");
+        String label=today.equals(LocalDate.now(PlateNotes.ZONE))?"Today":today.format(DateTimeFormatter.ofPattern("EEEE, MMMM d",Locale.US));
+        body.append("<p>").append(label).append(" · ").append(week.size()).append(" of 7 previous menus checked</p>");
         for(String service:List.of("Breakfast","Lunch","Dinner")){
             body.append("<div class=meal-panel data-meal=").append(service).append(service.equals(selected)?">":" hidden>");
             serviceSummary(body,today,menu,service,user);
@@ -155,7 +156,7 @@ final class DailyBrief {
         }
     }
     private static void serviceSummary(StringBuilder body,LocalDate today,List<PlateNotes.Dish> menu,String selected,String user){
-        String back="/?meal="+selected;
+        String back=PlateNotes.withDay("/?meal="+selected);
         var prior=daypartMenu(week.get(today.minusDays(1)),selected);
         var todayMenu=daypartMenu(menu,selected);
         var changedTitles=new ArrayList<String>();
@@ -214,7 +215,7 @@ final class DailyBrief {
             }
             body.append("</section>");
         }
-        body.append("<p><a href='/menu?meal=").append(selected).append("'>Explore the full menu</a></p>");
+        body.append("<p><a href='").append(PlateNotes.esc(PlateNotes.withDay("/menu?meal="+selected))).append("'>Explore the full menu</a></p>");
     }
     private static void writePacked(StringBuilder out,List<String> titles,List<String> dishes,String user,String back,boolean changed){
         int[] counts=new int[dishes.size()];

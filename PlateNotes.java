@@ -78,6 +78,8 @@ public class PlateNotes {
     }
     static List<Dish> previous=List.of();
     static String notes="";
+    static boolean viewingLive=true;
+    static String linkDay="", dayNotice="";
     static String menuUrl(LocalDate day){
         return SOURCE+"?locationNum=19&dtdate="+day.format(DateTimeFormatter.ofPattern("M/d/yyyy"));
     }
@@ -196,6 +198,102 @@ public class PlateNotes {
         if(!previous.isEmpty()) Catalogue.note(previous,LocalDate.parse(date).minusDays(1).toString());
         try{Catalogue.save();}catch(IOException ignored){}
     }
+    static final DateTimeFormatter LONG_DAY=DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy",Locale.US);
+    static String longDay(LocalDate day){return day.format(LONG_DAY);}
+    static LocalDate earliest(){return LocalDate.now(ZONE).minusYears(2);}
+    static LocalDate latest(){return LocalDate.now(ZONE).plusDays(45);}
+    static LocalDate chosenDay(String raw){
+        if(raw==null||raw.isBlank()) return null;
+        try{return LocalDate.parse(raw);}catch(Exception e){return null;}
+    }
+    /** Restores today's menu after a request has rendered another date. */
+    static final class DayFrame implements AutoCloseable{
+        final boolean swapped;
+        final String date,updated,warning,linkDay;
+        final List<Dish> dishes,previous;
+        final List<StationChange> changes;
+        final boolean viewingLive;
+        DayFrame(boolean swapped){
+            this.swapped=swapped;
+            date=PlateNotes.date;updated=PlateNotes.updated;warning=PlateNotes.warning;linkDay=PlateNotes.linkDay;
+            dishes=PlateNotes.dishes;previous=PlateNotes.previous;changes=PlateNotes.changes;
+            viewingLive=PlateNotes.viewingLive;
+        }
+        public void close(){
+            if(!swapped) return;
+            PlateNotes.date=date;PlateNotes.updated=updated;PlateNotes.warning=warning;PlateNotes.linkDay=linkDay;
+            PlateNotes.dishes=dishes;PlateNotes.previous=previous;PlateNotes.changes=changes;
+            PlateNotes.viewingLive=viewingLive;
+            if(!dishes.isEmpty()) Catalogue.note(dishes,date);
+        }
+    }
+    static DayFrame openDay(String raw){
+        dayNotice="";viewingLive=true;linkDay="";
+        refresh();
+        if(raw==null||raw.isBlank()) return new DayFrame(false);
+        LocalDate want=chosenDay(raw), today=LocalDate.parse(date);
+        if(want==null){dayNotice="That date is not valid. Showing today.";return new DayFrame(false);}
+        if(want.equals(today)) return new DayFrame(false);
+        if(want.isBefore(earliest())||want.isAfter(latest())){
+            dayNotice="Menus run from "+longDay(earliest())+" through "+longDay(latest())+". Showing today.";
+            return new DayFrame(false);
+        }
+        var frame=new DayFrame(true);
+        viewingLive=false;linkDay=want.toString();date=want.toString();updated="";changes=List.of();
+        if(demo){warning="Sample menu for this date";previous=List.of();return frame;}
+        dishes=historicalMenu(want);
+        previous=historicalMenu(want.minusDays(1));
+        warning=dishes.isEmpty()?"No menu is posted for this date.":"";
+        if(!dishes.isEmpty()) Catalogue.note(dishes,date);
+        if(!previous.isEmpty()) Catalogue.note(previous,want.minusDays(1).toString());
+        try{Catalogue.save();}catch(IOException ignored){}
+        return frame;
+    }
+    static String withDay(String url){
+        if(linkDay.isEmpty()) return url;
+        return url+(url.contains("?")?"&":"?")+"day="+enc(linkDay);
+    }
+    static String dayHref(String path,String meal,LocalDate day,LocalDate today){
+        var url=new StringBuilder(path);
+        String sep="?";
+        if(meal!=null&&!meal.isBlank()&&(path.equals("/")||path.equals("/menu"))){
+            url.append(sep).append("meal=").append(enc(service(meal)));sep="&";
+        }
+        if(!day.equals(today)) url.append(sep).append("day=").append(day);
+        return url.toString();
+    }
+    static void dayBar(StringBuilder body,String path,String meal){
+        LocalDate today=LocalDate.now(ZONE), shown;
+        try{shown=LocalDate.parse(date);}catch(Exception e){shown=today;}
+        LocalDate min=earliest(), max=latest();
+        body.append("<div class=day-bar data-today='").append(today).append("'><div class=day-moves>");
+        if(!shown.minusDays(1).isBefore(min))
+            body.append("<a href='").append(esc(dayHref(path,meal,shown.minusDays(1),today))).append("' aria-label='Previous day'>Previous</a>");
+        body.append("<form class=day-pick method=get action='").append(esc(path)).append("'>");
+        if(meal!=null&&!meal.isBlank()&&(path.equals("/")||path.equals("/menu")))
+            body.append("<input type=hidden name=meal value='").append(esc(service(meal))).append("'>");
+        body.append("<label>Date <input type=date name=day value='").append(shown).append("' min='").append(min).append("' max='").append(max).append("' onchange='this.form.submit()'></label>");
+        body.append("<noscript><button>Show</button></noscript></form>");
+        if(!shown.plusDays(1).isAfter(max))
+            body.append("<a href='").append(esc(dayHref(path,meal,shown.plusDays(1),today))).append("' aria-label='Next day'>Next</a>");
+        if(!shown.equals(today))
+            body.append("<a class=today href='").append(esc(dayHref(path,meal,today,today))).append("'>Today</a>");
+        body.append("</div></div>");
+        if(!dayNotice.isBlank()) body.append("<p class=day-note>").append(esc(dayNotice)).append("</p>");
+        else if(!shown.equals(today)) body.append("<p class=day-note>Showing ").append(esc(longDay(shown))).append(". Reload the page to return to today.</p>");
+    }
+    static String withoutDay(String page,Map<String,String> q){
+        var url=new StringBuilder(page);
+        String sep="?";
+        for(var e:q.entrySet()){
+            if("day".equals(e.getKey())||e.getKey().isBlank()) continue;
+            url.append(sep).append(enc(e.getKey())).append('=').append(enc(e.getValue()));sep="&";
+        }
+        return url.toString();
+    }
+    static void redirect(HttpExchange x,String location)throws IOException{
+        x.getResponseHeaders().set("Location",location);x.sendResponseHeaders(302,-1);x.close();
+    }
     static String esc(String s){return s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;");}
     static void filterLink(StringBuilder body,String label,String meal,String type,boolean active){
         body.append("<a class='").append(active?"active":"").append("' href='/menu?meal=").append(enc(meal))
@@ -259,12 +357,23 @@ public class PlateNotes {
     static StringBuilder navigation(String page,String hall){return navigation(page,hall,"");}
     static StringBuilder navigation(String page,String hall,String keep){
         var body=new StringBuilder("<header><div class=mast><a href=/>Hungry Terps<span class=dot>.</span></a><span>COLLEGE PARK, MD</span></div></header><main>");
-        body.append("<form class=hall method=get>").append(keep).append("<label for=hall>Dining hall</label> <select id=hall name=hall onchange='this.form.submit()'>");
+        body.append("<form class=hall method=get>").append(keep);
+        body.append("<div class=hall-pick><label id=hall-label for=hall>Dining hall</label>");
+        body.append("<select id=hall name=hall onchange='this.form.submit()'>");
         for(String id:List.of("19","16","51")) body.append("<option value='").append(id)
             .append(id.equals(hall)?"' selected>":"'>").append(halls.get(id)).append("</option>");
-        body.append("</select><noscript><button>Switch hall</button></noscript></form><nav aria-label='Pages'>");
+        body.append("</select><button type=button class=hall-trigger aria-haspopup=listbox aria-expanded=false aria-controls=hall-list aria-labelledby='hall-label hall-current'>");
+        body.append("<span class=hall-kicker aria-hidden=true>Dining hall</span><span id=hall-current class=hall-name>")
+            .append(esc(halls.get(hall))).append("</span><span class=hall-chevron aria-hidden=true></span></button>");
+        body.append("<ul id=hall-list class=hall-list role=listbox aria-labelledby=hall-label hidden>");
+        for(String id:List.of("19","16","51")){
+            body.append("<li role=option tabindex=-1 data-value='").append(id).append("'");
+            if(id.equals(hall)) body.append(" aria-selected=true");
+            body.append(">").append(esc(halls.get(id))).append("</li>");
+        }
+        body.append("</ul></div><noscript><button>Switch hall</button></noscript></form><nav aria-label='Pages'>");
         for(int i=0;i<pages.size();i++)body.append("<a ").append(page.equals(pages.get(i))?"class=active aria-current=page ":"")
-            .append("href='").append(pages.get(i)).append("?hall=").append(hall).append("'>").append(labels.get(i)).append("</a>");
+            .append("href='").append(esc(withDay(pages.get(i)+"?hall="+hall))).append("'>").append(labels.get(i)).append("</a>");
         return body.append("</nav>");
     }
     static void handle(HttpExchange x)throws Exception{
@@ -293,18 +402,26 @@ public class PlateNotes {
         if(page.equals("/")&&(q.containsKey("dish")||x.getRequestMethod().equals("POST"))) page="/menu";
         String hall=q.getOrDefault("hall","19");
         if(!halls.containsKey(hall)){respond(x,404,"Unknown dining hall");return;}
-        StringBuilder body=navigation(page,hall);
-        if(!hall.equals("19")||page.equals("/recipes")||!page.equals("/menu")&&x.getRequestMethod().equals("POST")){
+        boolean dining=hall.equals("19");
+        if(dining&&x.getRequestMethod().equals("GET")){
+            LocalDate picked=chosenDay(q.get("day"));
+            if(picked!=null&&picked.equals(LocalDate.now(ZONE))){redirect(x,withoutDay(page,q));return;}
+        }
+        try(var frame=dining?openDay(q.get("day")):new DayFrame(false)){
+        String keep=linkDay.isEmpty()?"":"<input type=hidden name=day value=\""+esc(linkDay)+"\">";
+        StringBuilder body=navigation(page,hall,keep);
+        String pickedMeal=q.get("meal");
+        if(page.equals("/")||page.equals("/menu")) pickedMeal=service(pickedMeal==null?"Breakfast":pickedMeal);
+        if(dining) dayBar(body,page,pickedMeal);
+        if(!dining||page.equals("/recipes")||!page.equals("/menu")&&x.getRequestMethod().equals("POST")){
             if(!x.getRequestMethod().equals("GET")){respond(x,405,"Method unavailable");return;}
-            if(hall.equals("19")){
-                refresh();
+            if(dining){
                 body.append(recipePage).append("<div hidden id=inventory>");
                 for(var d:dishes) body.append("<span data-station='").append(esc(d.station).replace("'","&#39;")).append("' data-meal='").append(esc(d.meal).replace("'","&#39;")).append("'>").append(esc(d.name)).append("</span>");
                 body.append("</div>");
             }
             respond(x,200,layout+body+"</main>");return;
         }
-        refresh();
         String user=reviewer(x);
         String selected=q.getOrDefault("dish","");
         if(x.getRequestMethod().equals("POST")){
@@ -312,9 +429,15 @@ public class PlateNotes {
             if(bytes.length>8192){respond(x,413,"Review too long");return;}
             var form=fields(new String(bytes,StandardCharsets.UTF_8));
             selected=form.getOrDefault("dish","");
-            if("1".equals(form.getOrDefault("additem",""))){addMenuItem(x,form,user);return;}
+            if("1".equals(form.getOrDefault("additem",""))){
+                if(!viewingLive){respond(x,400,"Add items on today's menu");return;}
+                addMenuItem(x,form,user);return;
+            }
             if("1".equals(form.getOrDefault("here",""))){markHere(x,form,user);return;}
-            if("1".equals(form.getOrDefault("removeitem",""))){removeMenuItem(x,form);return;}
+            if("1".equals(form.getOrDefault("removeitem",""))){
+                if(!viewingLive){respond(x,400,"Remove items on today's menu");return;}
+                removeMenuItem(x,form);return;
+            }
             String rating=form.getOrDefault("rating","");
             String target=selected;
             if(!rating.matches("[1-5]")||!reviewable(target)){respond(x,400,"Invalid review or serving");return;}
@@ -342,24 +465,26 @@ public class PlateNotes {
             respond(x,200,layout+body+"</main>");return;
         }
         {
-            body.append("<section class=cover><small>DINING GUIDE &nbsp;/&nbsp; ").append(date).append("</small><h1>Yahentamitsi</h1><p>Plates served on their own</p><div class=napkin aria-hidden=true><i></i></div></section>");
+            body.append("<section class=cover><small>DINING GUIDE &nbsp;/&nbsp; ").append(esc(longDay(LocalDate.parse(date)))).append("</small><h1>Yahentamitsi</h1><p>Plates served on their own</p><div class=napkin aria-hidden=true><i></i></div></section>");
             if(!warning.isBlank())body.append("<aside>").append(esc(warning)).append("</aside>");
             if(!updated.isBlank())body.append("<small>Updated ").append(Instant.parse(updated).atZone(ZONE).format(DateTimeFormatter.ofPattern("h:mm a z"))).append("</small>");
 
             String meal=service(q.getOrDefault("meal","Breakfast"));
             mealTabs(body,meal,"/menu");
-            for(String service:List.of("Breakfast","Lunch","Dinner")){
+            if(dishes.isEmpty()) body.append("<p>No menu is posted for this date.</p>");
+            else for(String service:List.of("Breakfast","Lunch","Dinner")){
                 body.append("<div class=meal-panel data-meal=").append(service).append(service.equals(meal)?">":" hidden>");
                 var visibleDishes=new ArrayList<Dish>();
                 dishes.stream().filter(d->servedAt(d,service)).filter(PlateNotes::eatenAlone).forEach(visibleDishes::add);
-                for(Dish extra:Items.customs(service)) if(visibleDishes.stream().noneMatch(d->d.id.equals(extra.id))) visibleDishes.add(extra);
-                renderPlates(body,visibleDishes,user,"/menu?meal="+enc(service),service);
+                if(viewingLive) for(Dish extra:Items.customs(service)) if(visibleDishes.stream().noneMatch(d->d.id.equals(extra.id))) visibleDishes.add(extra);
+                renderPlates(body,visibleDishes,user,withDay("/menu?meal="+enc(service)),service);
                 if(visibleDishes.isEmpty()) body.append("<p>No plates match this meal.</p>");
                 body.append("</div>");
             }
         }
         body.append("</main>");
         respond(x,200,layout+body);
+        }
     }
     static String daypart(String meal){
         String m=meal.toLowerCase(Locale.ROOT);
@@ -391,7 +516,7 @@ public class PlateNotes {
         for(String meal:List.of("Breakfast","Lunch","Dinner")){
             body.append("<a data-meal=").append(meal);
             if(meal.equals(selected)) body.append(" class=active aria-current=page");
-            body.append(" href='").append(base).append("?meal=").append(meal).append("'>")
+            body.append(" href='").append(esc(withDay(base+"?meal="+meal))).append("'>")
                 .append(meal).append("<small>").append(serviceHours(meal)).append("</small></a>");
         }
         body.append("</nav>");
@@ -441,7 +566,10 @@ public class PlateNotes {
     }
     static boolean isIngredient(Dish dish){return !eatenAlone(dish);}
     static String safeBack(String back){
-        if(back.equals("/")||back.equals("/?meal=Breakfast")||back.equals("/?meal=Lunch")||back.equals("/?meal=Dinner")||back.equals("/menu")||back.startsWith("/menu?")||back.startsWith("/ingredients")) return back;
+        if(back==null||back.contains("\n")||back.contains("\r")||back.contains("\\")||back.contains(" ")) return "/menu";
+        int q=back.indexOf('?');
+        String path=q<0?back:back.substring(0,q);
+        if(path.equals("/")||path.equals("/menu")||path.equals("/ingredients")) return back;
         return "/menu";
     }
     /** Card columns that fill a rectangle, preferring a short block with no empty cell. */
@@ -591,7 +719,7 @@ public class PlateNotes {
         body.append("</div>");
     }
     static void showIngredients(StringBuilder body){
-        body.append("<h1>Ingredients</h1><p>Yahentamitsi · ").append(date).append(". Mix-ins and items that are not plates.</p>");
+        body.append("<h1>Ingredients</h1><p>Yahentamitsi · ").append(esc(longDay(LocalDate.parse(date)))).append(". Mix-ins and items that are not plates.</p>");
         if(!warning.isBlank())body.append("<aside>").append(esc(warning)).append("</aside>");
         var ingredients=dishes.stream().filter(d->!eatenAlone(d)).toList();
         if(ingredients.isEmpty()) body.append("<p>No ingredients are listed for this menu.</p>");
@@ -706,6 +834,7 @@ public class PlateNotes {
         body.append("</ol></div>");
     }
     static void hereButton(StringBuilder body,String id,String user){
+        if(!viewingLive) return;
         boolean mine=Items.hereMine(id,user);
         int count=Items.hereCount(id);
         body.append("<button type=button class=here data-id=\"").append(esc(id)).append("\" aria-pressed=").append(mine).append(">");
@@ -714,7 +843,10 @@ public class PlateNotes {
         body.append("</button>");
     }
     static void stationHeading(StringBuilder body,String station,String service,String back){
-        body.append("<div class=station-head><h2>").append(esc(station)).append("</h2><button type=button class=add-item aria-label=\"Add item to ").append(esc(station)).append("\">Add item</button></div>");
+        body.append("<div class=station-head><h2>").append(esc(station)).append("</h2>");
+        if(viewingLive) body.append("<button type=button class=add-item aria-label=\"Add item to ").append(esc(station)).append("\">Add item</button>");
+        body.append("</div>");
+        if(!viewingLive) return;
         body.append("<form class=new-item method=post action='").append(esc(back)).append("' hidden><input type=hidden name=additem value=1><input type=hidden name=meal value=\"")
             .append(esc(service)).append("\"><input type=hidden name=station value=\"").append(esc(station)).append("\"><input type=hidden name=back value=\"").append(esc(back)).append("\">");
         body.append("<label>New item <input name=name maxlength=80 required placeholder='Dish name'></label><button>Add</button></form>");
