@@ -999,8 +999,82 @@ public class PlateNotes {
 
     // Keep network waits outside the menu lock. Only an explicit match can publish.
     static final java.util.concurrent.Semaphore checks=new java.util.concurrent.Semaphore(4);
+    static String apiKey=System.getenv("OPENAI_API_KEY");
+
+    // Never print API messages: authentication errors can echo parts of a secret.
+    static String apiProblem(HttpResponse<String> r){
+        var match=Pattern.compile("\"code\"\\s*:\\s*\"([a-z_]+)\"").matcher(r.body());
+        String code=match.find()?match.group(1):"";
+        String reason=switch(code){
+            case "invalid_api_key" -> "invalid_api_key. OpenAI rejected this credential.";
+            case "insufficient_quota","credit_balance_exhausted" -> "API credits or quota exhausted. Check project billing.";
+            case "ip_not_authorized","ip_not_allowed" -> "This network is outside the project's allowed IP addresses.";
+            case "organization_deactivated","account_deactivated" -> "The organization or account is disabled.";
+            case "model_not_found" -> "The project cannot access gpt-4.1-mini.";
+            case "insufficient_permissions" -> "Check the key's project permissions.";
+            default -> switch(r.statusCode()){
+                case 401 -> "Authentication rejected. Check project membership and network restrictions.";
+                case 403 -> "Access denied. Check project permissions.";
+                case 429 -> "Rate or spending limit reached. Check API usage and billing.";
+                case 400 -> "Request rejected. Try a smaller JPEG.";
+                default -> "Service request failed.";
+            };
+        };
+        String id=r.headers().firstValue("x-request-id").filter(v->v.matches("req_[a-zA-Z0-9]{8,80}")).orElse("");
+        return "HTTP "+r.statusCode()+" — "+reason+(id.isEmpty()?"":" Request ID "+id);
+    }
+
+    static boolean promptForKey(){
+        while(true){
+            var field=new javax.swing.JPasswordField(32);
+            var count=new javax.swing.JLabel("0 characters");
+            field.getDocument().addDocumentListener(new javax.swing.event.DocumentListener(){
+                void update(){count.setText(field.getDocument().getLength()+" characters entered");}
+                public void insertUpdate(javax.swing.event.DocumentEvent e){update();}
+                public void removeUpdate(javax.swing.event.DocumentEvent e){update();}
+                public void changedUpdate(javax.swing.event.DocumentEvent e){update();}
+            });
+            int action=javax.swing.JOptionPane.showConfirmDialog(null,new Object[]{
+                "Paste your OpenAI secret key here (Ctrl+V). It stays in memory for this session.",field,count,
+                "Hungry Terps will check access with OpenAI before opening the menu."
+            },"Hungry Terps | Connect OpenAI",javax.swing.JOptionPane.OK_CANCEL_OPTION);
+            if(action!=javax.swing.JOptionPane.OK_OPTION)return false;
+            char[] chars=field.getPassword();
+            String key=new String(chars).strip();
+            Arrays.fill(chars,'\0');
+            field.setText("");
+            if(key.length()>=2 && ((key.startsWith("\"")&&key.endsWith("\""))||(key.startsWith("'")&&key.endsWith("'"))))
+                key=key.substring(1,key.length()-1).strip();
+            if(key.startsWith("Bearer "))key=key.substring(7).strip();
+            if(!key.matches("sk-[!-~]{16,}")||key.contains("...")){
+                javax.swing.JOptionPane.showMessageDialog(null,"The field received "+key.length()+" characters. Paste the full secret without spaces or masking marks.");
+                continue;
+            }
+            apiKey=key;
+            try{
+                var req=HttpRequest.newBuilder(URI.create("https://api.openai.com/v1/models/gpt-4.1-mini"))
+                    .timeout(Duration.ofSeconds(15)).header("Authorization","Bearer "+key).GET().build();
+                var r=client.send(req,HttpResponse.BodyHandlers.ofString());
+                if(r.statusCode()==200){System.out.println("OpenAI accepted the key for model lookup. Uploads also require Responses access and API credits.");return true;}
+                String problem=apiProblem(r);
+                System.err.println("OpenAI model lookup: "+problem);
+                if(r.statusCode()==401){
+                    int choice=javax.swing.JOptionPane.showOptionDialog(null,problem+"\nNo photo was sent.","Hungry Terps | Authentication",
+                        javax.swing.JOptionPane.DEFAULT_OPTION,javax.swing.JOptionPane.WARNING_MESSAGE,null,
+                        new String[]{"Try another key","Open menu anyway","Quit"},"Try another key");
+                    if(choice==0)continue;
+                    return choice==1;
+                }
+                // Restricted keys can have Responses write access without Models read access.
+                javax.swing.JOptionPane.showMessageDialog(null,problem+"\nModel lookup and photo uploads have separate permissions. Try an upload in the menu.");
+            }catch(InterruptedException e){Thread.currentThread().interrupt();return false;}
+            catch(IOException e){System.err.println("OpenAI connection failed: "+e.getClass().getSimpleName());}
+            return true;
+        }
+    }
+
     static String checkPhoto(String name,String mime,byte[] photo){
-        String key=System.getenv("OPENAI_API_KEY");
+        String key=apiKey;
         if(key==null||key.isBlank()) return "offline";
         if(!checks.tryAcquire()) return "busy";
         try{
@@ -1018,7 +1092,10 @@ public class PlateNotes {
                 .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(payload)).build();
             var response=client.send(request,HttpResponse.BodyHandlers.ofString());
             if(response.statusCode()!=200){
-                System.err.println("Photo check HTTP "+response.statusCode());
+                System.err.println("Photo check "+apiProblem(response));
+                if(response.statusCode()==401)return "auth";
+                if(response.statusCode()==403)return "permission";
+                if(response.statusCode()==429)return "limit";
                 return "offline";
             }
             return RecipeResearch.outputText(response.body()).strip();
@@ -1069,6 +1146,9 @@ public class PlateNotes {
             case "MATCH" -> {}
             case "NONFOOD" -> {photoResult(x,422,null,"Please use a photo of the actual food or drink.",back);return;}
             case "OTHER" -> {photoResult(x,422,null,"This looks like a different dish. Check the menu item or try another photo.",back);return;}
+            case "auth" -> {photoResult(x,503,null,"OpenAI rejected the server key. The app owner can see details in the launcher.",back);return;}
+            case "permission" -> {photoResult(x,503,null,"OpenAI denied access. Ask the app owner to check Responses permissions.",back);return;}
+            case "limit" -> {photoResult(x,503,null,"Photo checks reached an API limit. The app owner can check usage and credits.",back);return;}
             case "UNCLEAR" -> {photoResult(x,422,null,"We couldn't see the dish clearly. Try a closer, brighter photo.",back);return;}
             default -> {photoResult(x,503,null,"Photo checking is unavailable. Nothing was posted. Please try again later.",back);return;}
         }
@@ -1729,6 +1809,8 @@ public class PlateNotes {
         x.sendResponseHeaders(status,b.length);try(var out=x.getResponseBody()){out.write(b);}
     }
     public static void main(String[] args)throws Exception{
+        boolean interactive=Arrays.asList(args).contains("--connect");
+        if(interactive&&!promptForKey())return;
         demo=Arrays.asList(args).contains("--demo");Files.createDirectories(data);
         reviews.putAll(read(data.resolve(demo?"demo-reviews.properties":"reviews.properties")));
         photos.putAll(read(photoMeta()));
@@ -1744,5 +1826,9 @@ public class PlateNotes {
         server.createContext("/",x->{try{handle(x);}catch(Exception e){e.printStackTrace();respond(x,500,"Could not complete request");}});
         server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
         server.start();System.out.println("Hungry Terps: http://localhost:"+port);
+        if(interactive&&java.awt.Desktop.isDesktopSupported()){
+            try{java.awt.Desktop.getDesktop().browse(URI.create("http://localhost:"+port+"/menu"));}
+            catch(Exception ignored){System.out.println("Open the address above in your browser.");}
+        }
     }
 }

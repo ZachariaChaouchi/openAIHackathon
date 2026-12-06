@@ -149,7 +149,7 @@ class RecipeResearch {
         byte[] bytes=x.getRequestBody().readNBytes(481);
         String dish=new String(bytes,StandardCharsets.UTF_8).strip();
         if(bytes.length>480 || dish.isEmpty() || dish.length()>120){PlateNotes.respond(x,400,"Enter a recipe name");return;}
-        String key=System.getenv("OPENAI_API_KEY");
+        String key=PlateNotes.apiKey;
         if(key==null||key.isBlank()){PlateNotes.respond(x,503,"Research is offline");return;}
         if(!slots.tryAcquire()){PlateNotes.respond(x,429,"Busy");return;}
         try {

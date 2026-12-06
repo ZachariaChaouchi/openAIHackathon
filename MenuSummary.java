@@ -9,7 +9,7 @@ import java.util.regex.*;
 
 class MenuSummary {
     static String describe(String facts, Path data) {
-        String key=System.getenv("OPENAI_API_KEY");
+        String key=PlateNotes.apiKey;
         try {
             String hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(facts.getBytes(StandardCharsets.UTF_8)));
             Path cache=data.resolve("summary-"+hash+".txt");
