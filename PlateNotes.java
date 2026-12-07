@@ -4,6 +4,7 @@ import java.net.*;
 import java.net.http.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.text.Normalizer;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -71,6 +72,13 @@ public class PlateNotes {
         }
         return List.copyOf(found);
     }
+    static List<Dish> importMenu(String html,String day)throws Exception{
+        var menu=Identity.resolveMenu(parse(html));
+        Catalogue.note(menu,day);
+        Catalogue.save();
+        Identity.saveAliases();
+        return menu;
+    }
     static void save(Properties p,Path dest)throws IOException{
         Path tmp=Files.createTempFile(data,"save",".tmp");
         try{
@@ -106,27 +114,35 @@ public class PlateNotes {
         }
     };
     static List<Dish> historicalMenu(LocalDate day){
-        var parsed=historicalMenus.get(day);
-        if(parsed!=null) return parsed;
+        synchronized(historicalMenus){
+            var parsed=historicalMenus.get(day);
+            if(parsed!=null) return parsed;
+        }
         Path cache=data.resolve(day+".properties");
         try{
-            var cached=parse(read(cache).getProperty("html",""));
-            if(!cached.isEmpty()){
-                historicalMenus.put(day,cached);
-                return cached;
-            }
+            var cached=indexHistorical(day,read(cache).getProperty("html",""),false);
+            if(!cached.isEmpty()) return cached;
         }catch(Exception ignored){}
-        try{
-            String html=get(menuUrl(day));
-            var menu=parse(html);
-            if(!menu.isEmpty()){
-                try{
-                    var saved=new Properties(); saved.setProperty("html",html); save(saved,cache);
-                    historicalMenus.put(day,menu);
-                }catch(Exception ignored){}
+        try{return indexHistorical(day,get(menuUrl(day)),true);}
+        catch(Exception unavailable){return List.of();}
+    }
+    // The daily summary fetches several days in parallel. Index and persist each result serially.
+    static List<Dish> indexHistorical(LocalDate day,String html,boolean fetched)throws Exception{
+        var raw=parse(html);
+        if(raw.isEmpty()) return List.of();
+        synchronized(historicalMenus){
+            var menu=Identity.resolveMenu(raw);
+            Catalogue.note(menu,day.toString());
+            Catalogue.save();
+            Identity.saveAliases();
+            if(fetched){
+                var saved=new Properties();
+                saved.setProperty("html",html);
+                save(saved,data.resolve(day+".properties"));
             }
+            historicalMenus.put(day,menu);
             return menu;
-        }catch(Exception unavailable){return List.of();}
+        }
     }
     static void loadPrevious(LocalDate day){previous=historicalMenu(day);}
     record StationChange(String station,List<String> added,List<String> removed) {}
@@ -182,6 +198,8 @@ public class PlateNotes {
         if(!today.equals(date)){date=today;previous=List.of();notes="";dishes=List.of();updated="";}
         if(demo){
             dishes=List.of(new Dish("Breakfast","Grill","sample1","Grilled chicken sandwich"),new Dish("Breakfast","Garden","sample2","Roasted vegetable bowl"),new Dish("Breakfast","Grill Sides","sample4","Seasoned fries"),new Dish("Dinner","Grill","sample3","Black bean burger"));
+            try{dishes=Identity.resolveMenu(dishes);}
+            catch(IOException e){throw new UncheckedIOException(e);}
             warning="Sample menu for testing";retry=Instant.now().plusSeconds(300);return;
         }
         loadPrevious(LocalDate.parse(today).minusDays(1));
@@ -189,21 +207,21 @@ public class PlateNotes {
         try{
             Properties cached=read(cache);
             String html=cached.getProperty("html","");
-            if(!html.isEmpty()&&dishes.isEmpty()){dishes=parse(html);updated=cached.getProperty("time","");}
+            if(!html.isEmpty()&&dishes.isEmpty()){dishes=importMenu(html,today);updated=cached.getProperty("time","");}
         }catch(Exception ignored){}
         if(dishes.isEmpty()){
             try(var snapshot=PlateNotes.class.getResourceAsStream("/"+today+".properties")){
                 if(snapshot!=null){
                     var bundled=new Properties();
                     bundled.load(snapshot);
-                    dishes=parse(bundled.getProperty("html",""));
+                    dishes=importMenu(bundled.getProperty("html",""),today);
                     updated=bundled.getProperty("time","");
                 }
             }catch(Exception ignored){}
         }
         try{
             String page=get(menuUrl(LocalDate.parse(today)));
-            var fresh=parse(page);
+            var fresh=importMenu(page,today);
             if(fresh.isEmpty())throw new IOException("No dishes found");
             String time=Instant.now().toString();
             var next=new Properties();next.setProperty("html",page);next.setProperty("time",time);save(next,cache);
@@ -215,9 +233,6 @@ public class PlateNotes {
         }
         if(!previous.isEmpty()&&!dishes.isEmpty()) changes=stationChanges();
         else if(dishes.isEmpty()) retry=Instant.now().plusSeconds(120);
-        if(!dishes.isEmpty()) Catalogue.note(dishes,date);
-        if(!previous.isEmpty()) Catalogue.note(previous,LocalDate.parse(date).minusDays(1).toString());
-        try{Catalogue.save();}catch(IOException ignored){}
     }
     static final DateTimeFormatter LONG_DAY=DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy",Locale.US);
     static String longDay(LocalDate day){return day.format(LONG_DAY);}
@@ -245,7 +260,6 @@ public class PlateNotes {
             PlateNotes.date=date;PlateNotes.updated=updated;PlateNotes.warning=warning;PlateNotes.linkDay=linkDay;
             PlateNotes.dishes=dishes;PlateNotes.previous=previous;PlateNotes.changes=changes;
             PlateNotes.viewingLive=viewingLive;
-            if(!dishes.isEmpty()) Catalogue.note(dishes,date);
         }
     }
     static DayFrame openDay(String raw){
@@ -265,9 +279,6 @@ public class PlateNotes {
         dishes=historicalMenu(want);
         previous=historicalMenu(want.minusDays(1));
         warning=dishes.isEmpty()?"No menu is posted for this date.":"";
-        if(!dishes.isEmpty()) Catalogue.note(dishes,date);
-        if(!previous.isEmpty()) Catalogue.note(previous,want.minusDays(1).toString());
-        try{Catalogue.save();}catch(IOException ignored){}
         return frame;
     }
     static String withDay(String url){
@@ -338,10 +349,10 @@ public class PlateNotes {
         return !LocalDate.parse(date).isAfter(LocalDate.now(ZONE));
     }
     static boolean onSelectedMenu(String id){
-        if(Items.isCustom(id)) return Items.customOnMenu(Items.records.get(id));
-        if(id.equals("combo-yogurt")){
-            return List.of("Breakfast","Lunch","Dinner").stream().anyMatch(meal->DailyBrief.yogurtCombo(dishes,meal));
-        }
+        var record=Items.records.get(id);
+        if(record!=null&&(Items.customOnMenu(record)||record.servings.stream().anyMatch(Items.Serving::visible))) return true;
+        if(id.equals("combo-yogurt")&&List.of("Breakfast","Lunch","Dinner").stream()
+            .anyMatch(meal->DailyBrief.yogurtCombo(dishes,meal))) return true;
         return dishes.stream().anyMatch(dish->dish.id.equals(id));
     }
     static boolean knownStation(String service,String station){
@@ -357,7 +368,7 @@ public class PlateNotes {
         for(int i=0;i<name.length();i++) if(name.charAt(i)<32) return "";
         return name;
     }
-    static String dishId(String key){var parts=key.split("\\|",-1);return parts.length>=4?parts[3]:"";}
+    static String dishId(String key){var parts=key.split("\\|",-1);return parts.length>=4?parts[parts.length-1]:"";}
     record RatingView(String stars,String mine){}
     record Part(String name,String filename,byte[] data){}
     static RatingView ratingView(String dishId,String user){
@@ -458,7 +469,7 @@ public class PlateNotes {
             if(bytes.length>8192){respond(x,413,"Review too long");return;}
             var form=fields(new String(bytes,StandardCharsets.UTF_8));
             if(form.containsKey("report")){saveReport(x,form,user,true,reportDay);return;}
-            String id=form.getOrDefault("dish",""), rating=form.getOrDefault("rating","");
+            String id=Identity.id(form.getOrDefault("dish","")), rating=form.getOrDefault("rating","");
             if(!safeId(id)||!knownItem(id)||!rating.matches("[1-5]")){
                 respond(x,400,"Choose a saved dish and a rating from 1 to 5");return;
             }
@@ -477,9 +488,10 @@ public class PlateNotes {
                 entries.put(id,new Dish("",record.station,id,record.name));
         });
         for(Dish dish:dishes) entries.putIfAbsent(dish.id,dish);
-        String match=search.toLowerCase(Locale.ROOT);
+        String match=Identity.nameKey(search);
+        String matchedId=Identity.id(search);
         var results=entries.values().stream().filter(d->safeId(d.id)&&!d.name.isBlank())
-            .filter(d->d.name.toLowerCase(Locale.ROOT).contains(match)||d.id.toLowerCase(Locale.ROOT).contains(match))
+            .filter(d->Identity.nameKey(d.name).contains(match)||d.id.toLowerCase(Locale.ROOT).contains(match)||d.id.equals(matchedId))
             .sorted(Comparator.comparing(Dish::name,String.CASE_INSENSITIVE_ORDER).thenComparing(Dish::id)).toList();
         int pageSize=24, pageCount=Math.max(1,(results.size()+pageSize-1)/pageSize);
         int page=Math.min(requestedPage,pageCount), from=(page-1)*pageSize;
@@ -555,7 +567,7 @@ public class PlateNotes {
             byte[] bytes=x.getRequestBody().readNBytes(8193);
             if(bytes.length>8192){respond(x,413,"Review too long");return;}
             var form=fields(new String(bytes,StandardCharsets.UTF_8));
-            selected=form.getOrDefault("dish","");
+            selected=Identity.reviewTarget(form.getOrDefault("dish",""));
             if("1".equals(form.getOrDefault("additem",""))){
                 if(!menuActionsAllowed()){respond(x,400,"You can add items on today's menu or a past menu");return;}
                 addMenuItem(x,form,user);return;
@@ -576,7 +588,11 @@ public class PlateNotes {
             var next=new Properties();next.putAll(reviews);next.setProperty(selected+"|"+user,rating);
             save(next,data.resolve(demo?"demo-reviews.properties":"reviews.properties"));reviews.putAll(next);
             var rated=selected.split("\\|",-1);
-            if(rated.length>=4) Items.addReview(rated[3],rated[0],rated[1],rated[2],user,rating,true);
+            if(rated.length>=4){
+                int last=rated.length-1;
+                String station=String.join("|",Arrays.asList(rated).subList(2,last));
+                Items.addReview(rated[last],rated[0],rated[1],station,user,rating,true);
+            }
             if("1".equals(form.getOrDefault("partial",""))){
                 byte[] b=ratingJson(dishId(target),user).getBytes(StandardCharsets.UTF_8);
                 x.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");
@@ -659,7 +675,9 @@ public class PlateNotes {
     }
     static void renderMenuStations(StringBuilder body,List<Dish> visibleDishes){
         var menuStations=new LinkedHashMap<String,List<Dish>>();
+        var shown=new HashSet<List<String>>();
         for(Dish d:visibleDishes){
+            if(!shown.add(List.of(d.meal,d.id))) continue;
             String station=menuStation(d);
             menuStations.computeIfAbsent(station,k->new ArrayList<>()).add(d);
         }
@@ -833,16 +851,12 @@ public class PlateNotes {
     }
     static void renderPlates(StringBuilder body,List<Dish> visible,String user,String back,String service){
         var menuStations=new LinkedHashMap<String,List<Dish>>();
-        for(Dish d:visible) menuStations.computeIfAbsent(menuStation(d),k->new ArrayList<>()).add(d);
-        var stations=new ArrayList<>(menuStations.entrySet());
-        var groups=new ArrayList<LinkedHashMap<String,List<Dish>>>();
-        int[] counts=new int[stations.size()];
-        for(int i=0;i<stations.size();i++){
-            var byId=new LinkedHashMap<String,List<Dish>>();
-            for(Dish d:stations.get(i).getValue()) byId.computeIfAbsent(d.id,k->new ArrayList<>()).add(d);
-            groups.add(byId);
-            counts[i]=byId.size();
+        var shown=new HashSet<String>();
+        for(Dish d:visible){
+            if(shown.add(d.id)) menuStations.computeIfAbsent(menuStation(d),k->new ArrayList<>()).add(d);
         }
+        var stations=new ArrayList<>(menuStations.entrySet());
+        int[] counts=stations.stream().mapToInt(station->station.getValue().size()).toArray();
         int[][] layout=packSpans(counts);
         body.append("<div class=station-row>");
         for(int[] place:layout){
@@ -851,7 +865,7 @@ public class PlateNotes {
             body.append("<section class='station-block span-").append(place[1]).append("'>");
             stationHeading(body,station,service,back);
             body.append("<div class='plate-grid cols-").append(place[2]).append("'>");
-            for(var group:groups.get(src).values()) plateCard(body,group.get(0),service,user,back);
+            for(Dish dish:stations.get(src).getValue()) plateCard(body,dish,service,user,back);
             body.append("</div></section>");
         }
         body.append("</div>");
@@ -1280,6 +1294,7 @@ public class PlateNotes {
             else if(p.name.equals("photo")&&photo==null) photo=p.data;
         }
         refresh();
+        id=Identity.id(id);
         if("1".equals(remove)){synchronized(PlateNotes.class){removeSavedPhoto(x,id,shotId,back);}return;}
         String dishName=photoDish(id);
         if(dishName.isBlank()){photoResult(x,400,null,"Unknown item",back);return;}
@@ -1391,6 +1406,7 @@ public class PlateNotes {
         String name=cleanName(form.getOrDefault("name",""));
         String back=safeBack(form.getOrDefault("back","/menu"));
         if(name.isBlank()||!knownStation(meal,station)){respond(x,400,"Add a dish name for this section");return;}
+        if(Identity.names.containsKey(Identity.nameKey(name))){respond(x,409,"A dish with this name already exists in the Database");return;}
         try{Items.addCustom(meal,station,name,user);}
         catch(IOException e){respond(x,500,"Could not save that item");return;}
         x.getResponseHeaders().set("Location",back);
@@ -1398,7 +1414,7 @@ public class PlateNotes {
         x.close();
     }
     static void saveReport(HttpExchange x,Map<String,String> form,String user,boolean database,String reportDay)throws IOException{
-        String id=form.getOrDefault("id","");
+        String id=Identity.id(form.getOrDefault("id",""));
         String reason=form.getOrDefault("report","");
         if(!safeId(id)||(database?!knownItem(id):!menuActionsAllowed()||!onSelectedMenu(id))){
             json(x,400,"{\"error\":\"Item unavailable on this menu\"}");return;
@@ -1432,7 +1448,7 @@ public class PlateNotes {
             +gallery+"}");
     }
     static void markHere(HttpExchange x,Map<String,String> form,String user)throws IOException{
-        String id=form.getOrDefault("id","");
+        String id=Identity.id(form.getOrDefault("id",""));
         if(!menuActionsAllowed()||!safeId(id)||!onSelectedMenu(id)){
             json(x,400,"{\"error\":\"Item unavailable on this menu\"}");return;
         }
@@ -1442,17 +1458,19 @@ public class PlateNotes {
         json(x,200,"{\"here\":"+on+",\"count\":"+Items.hereCount(id)+"}");
     }
     static void editMenuItem(HttpExchange x,Map<String,String> form,String user)throws IOException{
-        String id=form.getOrDefault("id","");
+        String id=Identity.id(form.getOrDefault("id",""));
         String name=cleanName(form.get("name"));
         if(!Items.ownsCustom(id,user)){respond(x,403,"Only the creator can edit this item");return;}
         if(name.isBlank()){respond(x,400,"Enter a dish name");return;}
+        String existing=Identity.names.get(Identity.nameKey(name));
+        if(existing!=null&&!existing.equals(id)){respond(x,409,"A dish with this name already exists in the Database");return;}
         Items.renameCustom(id,name);
         x.getResponseHeaders().set("Location",safeBack(form.getOrDefault("back","/menu")));
         x.sendResponseHeaders(303,-1);
         x.close();
     }
     static void removeMenuItem(HttpExchange x,Map<String,String> form,String user)throws IOException{
-        String id=form.getOrDefault("id","");
+        String id=Identity.id(form.getOrDefault("id",""));
         String back=safeBack(form.getOrDefault("back","/menu"));
         if(!Items.ownsCustom(id,user)){respond(x,403,"Only the creator can remove this item");return;}
         try{Items.deleteCustom(id);forgetItemReviews(id);}
@@ -1486,7 +1504,7 @@ public class PlateNotes {
 
         if(!x.getRequestMethod().equals("GET")){respond(x,405,"Method unavailable");return;}
         var query=fields(Objects.toString(x.getRequestURI().getRawQuery(),""));
-        String id=query.getOrDefault("id","");
+        String id=Identity.id(query.getOrDefault("id",""));
         String shot=query.getOrDefault("photo","");
         if(safeId(shot)){
             var photo=Items.find(id,shot);
@@ -1509,13 +1527,230 @@ public class PlateNotes {
         try(var out=x.getResponseBody()){out.write(b);}
     }
     /** Each menu item keeps its own photos, ratings, and the person who submitted them. */
+    static final class Identity {
+        static final Map<String,String> names=new HashMap<>();
+        static final Properties aliases=new Properties();
+        static final Pattern SPACE=Pattern.compile("[\\s\\p{Z}]+",Pattern.UNICODE_CHARACTER_CLASS);
+        static boolean aliasesChanged;
+
+        static String nameKey(String name){
+            return SPACE.matcher(Normalizer.normalize(name,Normalizer.Form.NFKC)).replaceAll(" ")
+                .strip().toLowerCase(Locale.ROOT);
+        }
+        static Path file(){return data.resolve(demo?"demo-item-aliases.properties":"item-aliases.properties");}
+        static String id(String raw){
+            // Aliases are flattened whenever they are written.
+            return aliases.getProperty(raw,raw);
+        }
+        static String reviewTarget(String target){
+            int last=target.lastIndexOf('|');
+            return last<0?target:target.substring(0,last+1)+id(target.substring(last+1));
+        }
+        static String name(String id){
+            var record=Items.records.get(id);
+            if(record!=null&&!record.name.isBlank()) return record.name;
+            var item=Catalogue.get(id);
+            return item==null?"":item.name;
+        }
+        static List<String> itemIds(){
+            var ids=new TreeSet<String>(Catalogue.items.keySet());
+            ids.addAll(Items.records.keySet());
+            return ids.stream().filter(PlateNotes::safeId)
+                .sorted(Comparator.comparing(Items::isCustom).thenComparing(Comparator.naturalOrder())).toList();
+        }
+        static void load()throws IOException{
+            aliases.clear();
+            aliases.putAll(read(file()));
+            aliasesChanged=false;
+            names.clear();
+            names.put(nameKey("Yogurt, fruit and granola"),"combo-yogurt");
+            for(String id:itemIds()){
+                String key=nameKey(name(id));
+                if(!key.isEmpty()) names.putIfAbsent(key,id(id));
+            }
+        }
+        static void saveAliases()throws IOException{
+            if(!aliasesChanged) return;
+            save(aliases,file());
+            aliasesChanged=false;
+        }
+        static List<Dish> resolveMenu(List<Dish> menu)throws IOException{
+            var resolved=new LinkedHashSet<Dish>();
+            var spelling=new HashMap<String,String>();
+            for(Dish dish:menu){
+                if(!safeId(dish.id)) continue;
+                String id=id(dish.id);
+                String saved=name(id);
+                String name=saved.isBlank()?dish.name:saved;
+                String same=names.putIfAbsent(nameKey(name),id);
+                if(same!=null&&!same.equals(id)){
+                    if(Items.stored(id)||Catalogue.items.containsKey(id)) merge(id,same);
+                    else alias(id,same);
+                    id=same;
+                    String original=name(id);
+                    if(!original.isBlank()) name=original;
+                }
+                String display=spelling.putIfAbsent(id,name);
+                resolved.add(new Dish(dish.meal,dish.station,id,display==null?name:display));
+            }
+            return List.copyOf(resolved);
+        }
+        static void alias(String from,String to){
+            for(String key:aliases.stringPropertyNames())
+                if(aliases.getProperty(key).equals(from)) aliases.setProperty(key,to);
+            aliases.setProperty(from,to);
+            names.replaceAll((key,value)->value.equals(from)?to:value);
+            aliasesChanged=true;
+        }
+        static void mergeDuplicates()throws IOException{
+            var ids=new LinkedHashSet<>(itemIds());
+            ids.addAll(aliases.stringPropertyNames());
+            boolean merged=false;
+            for(String from:ids){
+                if(!safeId(from)) continue;
+                String to=id(from);
+                if(to.equals(from)) to=names.getOrDefault(nameKey(name(from)),from);
+                if(to.equals(from)||!safeId(to)) continue;
+                if(!Items.stored(from)&&!Catalogue.items.containsKey(from)) continue;
+                merge(from,to);
+                merged=true;
+            }
+            if(merged){
+                Catalogue.save();
+                saveAliases();
+            }
+        }
+        static void merge(String from,String to)throws IOException{
+            var source=Items.records.get(from);
+            var target=Items.records.computeIfAbsent(to,key->new Items.Rec());
+            var oldCatalogue=Catalogue.items.get(from);
+            if(target.name.isBlank()){
+                String saved=name(to);
+                target.name=saved.isBlank()?name(from):saved;
+            }
+            if(source!=null){
+                if(target.station.isBlank()) target.station=source.station;
+                if(target.image.isBlank()) target.image=source.image;
+                target.servings.addAll(source.servings);
+                if(source.custom)
+                    target.servings.add(new Items.Serving(source.meal,source.station,source.menuDay,Set.copyOf(source.seen),source.user));
+                target.seen.addAll(source.seen);
+            }
+            if(oldCatalogue!=null){
+                var item=Catalogue.items.computeIfAbsent(to,key->new Catalogue.Item());
+                if(item.name.isBlank()) item.name=target.name;
+                if(item.station.isBlank()) item.station=oldCatalogue.station;
+                if(item.image.equals("plate")) item.image=oldCatalogue.image;
+                item.seen.addAll(oldCatalogue.seen);
+                target.seen.addAll(oldCatalogue.seen);
+                Catalogue.items.remove(from);
+                Catalogue.dirty=true;
+            }
+            Items.writeRecord(to,target);
+            mergeActivity(from,to);
+            mergePhotos(from,to);
+            Items.deleteTree(Items.dir(from));
+            Items.records.remove(from);
+            Items.reviewMap.remove(from);
+            Items.hereMap.remove(from);
+            Items.reportMap.remove(from);
+            Items.photoMap.remove(from);
+            mirrorCover(from);
+            alias(from,to);
+        }
+        static void mergeActivity(String from,String to)throws IOException{
+            var ratings=new LinkedHashMap<String,Items.Review>();
+            for(String id:List.of(to,from)){
+                for(var vote:Items.reviewMap.getOrDefault(id,List.of())){
+                    ratings.merge(vote.key(),vote,(a,b)->later(b.time,a.time)?b:a);
+                }
+            }
+            if(Items.reviewMap.containsKey(from)){
+                Items.reviewMap.put(to,new ArrayList<>(ratings.values()));
+                Items.writeReviews(to);
+            }
+
+            var here=Items.hereMap.get(from);
+            if(here!=null){
+                var all=Items.hereMap.computeIfAbsent(to,key->new LinkedHashSet<>());
+                all.addAll(here);
+                var stored=new Properties();
+                for(String value:all) stored.setProperty(value,"1");
+                save(stored,Items.dir(to).resolve("here.properties"));
+            }
+
+            var reports=Items.reportMap.get(from);
+            if(reports!=null){
+                var all=Items.reportMap.computeIfAbsent(to,key->new Properties());
+                for(String key:reports.stringPropertyNames()){
+                    String reason=reports.getProperty(key);
+                    if("missing".equals(reason)||!all.containsKey(key)) all.setProperty(key,reason);
+                }
+                save(all,Items.dir(to).resolve("reports.properties"));
+            }
+
+            boolean changed=false;
+            for(String key:reviews.stringPropertyNames()){
+                int user=key.lastIndexOf('|');
+                int item=user<0?-1:key.lastIndexOf('|',user-1);
+                if(item<0||!key.substring(item+1,user).equals(from)) continue;
+                String newKey=key.substring(0,item+1)+to+key.substring(user);
+                var vote=ratings.get(key.substring(user+1)+"|"+key.substring(0,item));
+                if(vote!=null) reviews.setProperty(newKey,vote.rating);
+                else reviews.putIfAbsent(newKey,reviews.getProperty(key));
+                reviews.remove(key);
+                changed=true;
+            }
+            if(changed) save(reviews,data.resolve(demo?"demo-reviews.properties":"reviews.properties"));
+        }
+        static boolean later(String candidate,String existing){
+            if(candidate.isBlank()) return false;
+            if(existing.isBlank()) return true;
+            try{return Instant.parse(candidate).isAfter(Instant.parse(existing));}
+            catch(DateTimeException e){return candidate.compareTo(existing)>0;}
+        }
+        static void mergePhotos(String from,String to)throws IOException{
+            var incoming=Items.photoMap.get(from);
+            if(incoming==null||incoming.isEmpty()) return;
+            var gallery=Items.photoMap.computeIfAbsent(to,key->new ArrayList<>());
+            for(var photo:incoming){
+                Path src=Items.file(from,photo.id);
+                if(!Files.isRegularFile(src)) continue;
+                String id=photo.id;
+                var existing=Items.find(to,id);
+                if(existing!=null){
+                    Path saved=Items.file(to,id);
+                    if(Files.isRegularFile(saved)&&Files.mismatch(src,saved)==-1&&existing.equals(photo)) continue;
+                    id=UUID.nameUUIDFromBytes((from+":"+id).getBytes(StandardCharsets.UTF_8)).toString();
+                }
+                Path dest=Items.file(to,id);
+                Files.createDirectories(dest.getParent());
+                Path tmp=Files.createTempFile(data,"merged-photo",".tmp");
+                try{
+                    Files.copy(src,tmp,StandardCopyOption.REPLACE_EXISTING);
+                    moveIntoPlace(tmp,dest);
+                }finally{Files.deleteIfExists(tmp);}
+                String photoId=id;
+                gallery.removeIf(saved->saved.id.equals(photoId));
+                gallery.add(new Items.Photo(id,photo.user,photo.time,photo.type,photo.status));
+            }
+            Items.writePhotos(to);
+            mirrorCover(to);
+        }
+    }
     static final class Items {
         record Photo(String id,String user,String time,String type,String status) {}
-        record Review(String day,String meal,String station,String user,String rating,String time) {}
+        record Review(String day,String meal,String station,String user,String rating,String time) {
+            String key(){return user+"|"+day+"|"+meal+"|"+station;}
+        }
+        record Serving(String meal,String station,String day,Set<String> seen,String user) {
+            boolean visible(){return day.isBlank()?viewingLive||seen.contains(date):day.equals(date);}
+        }
         static final class Rec {
             String name="", station="", image="", meal="", user="", menuDay="";
             boolean custom;
             final Set<String> seen=new TreeSet<>();
+            final Set<Serving> servings=new LinkedHashSet<>();
             boolean dirty;
         }
         static final Map<String,Rec> records=new LinkedHashMap<>();
@@ -1558,6 +1793,13 @@ public class PlateNotes {
             rec.custom="1".equals(stored.getProperty("custom",""));
             rec.menuDay=stored.getProperty("menuDay","");
             for(String day:stored.getProperty("seen","").split(",")) if(!day.isBlank()) rec.seen.add(day);
+            for(int i=0;stored.containsKey("serving."+i+".meal");i++){
+                String prefix="serving."+i+".";
+                var days=new TreeSet<>(Arrays.asList(stored.getProperty(prefix+"seen","").split(",")));
+                days.remove("");
+                rec.servings.add(new Serving(stored.getProperty(prefix+"meal"),stored.getProperty(prefix+"station",""),
+                    stored.getProperty(prefix+"day",""),Set.copyOf(days),stored.getProperty(prefix+"user","")));
+            }
         }
         static void loadPhotos(String id,Path itemDir)throws IOException{
             var stored=read(itemDir.resolve("photos.properties"));
@@ -1615,6 +1857,15 @@ public class PlateNotes {
             stored.setProperty("custom",rec.custom?"1":"0");
             if(!rec.menuDay.isBlank()) stored.setProperty("menuDay",rec.menuDay);
             stored.setProperty("seen",String.join(",",rec.seen));
+            int index=0;
+            for(Serving serving:rec.servings){
+                String prefix="serving."+index+++".";
+                stored.setProperty(prefix+"meal",serving.meal);
+                stored.setProperty(prefix+"station",serving.station);
+                stored.setProperty(prefix+"day",serving.day);
+                stored.setProperty(prefix+"seen",String.join(",",new TreeSet<>(serving.seen)));
+                stored.setProperty(prefix+"user",serving.user);
+            }
             Files.createDirectories(dir(id));
             PlateNotes.save(stored,dir(id).resolve("record.properties"));
         }
@@ -1668,7 +1919,7 @@ public class PlateNotes {
         static void writeReviews(String id)throws IOException{
             var stored=new Properties();
             for(Review review:reviewMap.getOrDefault(id,List.of())){
-                String base=review.user+"|"+review.day+"|"+review.meal+"|"+review.station;
+                String base=review.key();
                 stored.setProperty(base+".rating",review.rating);
                 stored.setProperty(base+".time",review.time);
             }
@@ -1729,7 +1980,8 @@ public class PlateNotes {
         }
         static boolean ownsCustom(String id,String user){
             var rec=records.get(id);
-            return rec!=null&&customOnMenu(rec)&&!rec.user.isBlank()&&rec.user.equals(user);
+            return rec!=null&&customOnMenu(rec)&&!Catalogue.items.containsKey(id)&&rec.servings.isEmpty()
+                &&!rec.user.isBlank()&&rec.user.equals(user);
         }
         static void renameCustom(String id,String name)throws IOException{
             var rec=records.get(id);
@@ -1738,22 +1990,28 @@ public class PlateNotes {
             rec.image=artKind(name);
             try{writeRecord(id,rec);}
             catch(IOException e){rec.name=oldName;rec.image=oldImage;throw e;}
+            Identity.names.remove(Identity.nameKey(oldName),id);
+            Identity.names.put(Identity.nameKey(name),id);
         }
         static boolean customTarget(String target){
             var parts=target.split("\\|",-1);
             if(parts.length<4||!date.equals(parts[0])) return false;
             String id=parts[parts.length-1];
-            var rec=records.get(id);
-            if(rec==null||!customOnMenu(rec)) return false;
+            String service=parts[1];
             String station=String.join("|",Arrays.asList(parts).subList(2,parts.length-1));
-            return rec.meal.equals(parts[1])&&rec.station.equals(station);
+            return customs(service).stream().anyMatch(dish->dish.id.equals(id)&&dish.station.equals(station));
         }
         static List<Dish> customs(String service){
             var list=new ArrayList<Dish>();
             for(var entry:records.entrySet()){
                 var rec=entry.getValue();
-                if(!customOnMenu(rec)||!service.equals(rec.meal)||rec.name.isBlank()||rec.station.isBlank()) continue;
-                list.add(new Dish(rec.meal,rec.station,entry.getKey(),rec.name));
+                if(rec.name.isBlank()) continue;
+                if(customOnMenu(rec)&&service.equals(rec.meal)&&!rec.station.isBlank())
+                    list.add(new Dish(rec.meal,rec.station,entry.getKey(),rec.name));
+                for(Serving serving:rec.servings){
+                    if(serving.visible()&&service.equals(serving.meal)&&!serving.station.isBlank())
+                        list.add(new Dish(serving.meal,serving.station,entry.getKey(),rec.name));
+                }
             }
             return list;
         }
@@ -1766,6 +2024,7 @@ public class PlateNotes {
             if(!date.isBlank()) rec.seen.add(date);
             writeRecord(id,rec);
             records.put(id,rec);
+            Identity.names.put(Identity.nameKey(name),id);
             return new Dish(service,station,id,name);
         }
         static void deleteCustom(String id)throws IOException{
@@ -1775,6 +2034,7 @@ public class PlateNotes {
             Path root=root().toAbsolutePath().normalize();
             if(!dir.startsWith(root)) throw new IOException("item");
             deleteTree(dir);
+            Identity.names.remove(Identity.nameKey(rec.name),id);
             records.remove(id);
             photoMap.remove(id);
             reviewMap.remove(id);
@@ -1858,7 +2118,7 @@ public class PlateNotes {
             for(int i=0;i<list.size();i++){
                 Review review=list.get(i);
                 if(!review.user.equals(user)||!review.day.equals(day)||!review.meal.equals(meal)||!review.station.equals(station)) continue;
-                if(review.rating.equals(rating)&&( !stamp||review.time.equals(time))) return;
+                if(!stamp||review.rating.equals(rating)&&review.time.equals(time)) return;
                 list.set(i,new Review(day,meal,station,user,rating,stamp?time:review.time));
                 try{writeReviews(id);}
                 catch(IOException e){list.set(i,review);throw e;}
@@ -1978,13 +2238,16 @@ public class PlateNotes {
                 Items.addIfMissing(dish.id,dish.name,dish.station,image,day);
             }
         }
-        static void backfill(){
+        static void backfill()throws IOException{
             try(var files=Files.list(data)){
                 for(Path path:files.filter(p->p.getFileName().toString().matches("\\d{4}-\\d{2}-\\d{2}\\.properties")).sorted().toList()){
                     String day=path.getFileName().toString().replace(".properties","");
-                    try{note(parse(read(path).getProperty("html","")),day);}catch(Exception ignored){}
+                    List<Dish> menu;
+                    try{menu=parse(read(path).getProperty("html",""));}catch(Exception ignored){continue;}
+                    note(Identity.resolveMenu(menu),day);
                 }
-            }catch(IOException ignored){}
+            }
+            Identity.saveAliases();
         }
         static int days(){
             var all=new HashSet<String>();
@@ -2016,7 +2279,7 @@ public class PlateNotes {
         static void serve(HttpExchange x)throws IOException{
             if(!x.getRequestMethod().equals("GET")){respond(x,405,"Method unavailable");return;}
             refresh();
-            String only=fields(Objects.toString(x.getRequestURI().getRawQuery(),"")).getOrDefault("id","");
+            String only=Identity.id(fields(Objects.toString(x.getRequestURI().getRawQuery(),"")).getOrDefault("id",""));
             var body=new StringBuilder("[");
             boolean first=true;
             for(var entry:items.entrySet()){
@@ -2075,11 +2338,12 @@ public class PlateNotes {
         photos.putAll(read(photoMeta()));
         Catalogue.load();
         Items.load();
+        Identity.load();
     }
     static void cloudImage(HttpExchange x)throws Exception{
         synchronized(PlateNotes.class){
             var query=fields(Objects.toString(x.getRequestURI().getRawQuery(),""));
-            String id=query.getOrDefault("id",""), photo=query.getOrDefault("photo","");
+            String id=Identity.id(query.getOrDefault("id","")), photo=query.getOrDefault("photo","");
             if(!cloud.cacheReady()||(safeId(photo)&&Items.find(id,photo)==null)) cloudRequest(x);
             else serveImage(x);
         }
@@ -2088,7 +2352,10 @@ public class PlateNotes {
         synchronized(PlateNotes.class){
             try{
                 cloud.begin();
-                if(cloud.restore()) loadData();
+                if(cloud.restore()){
+                    loadData();
+                    Identity.mergeDuplicates();
+                }
                 handle(cloud.committingExchange(x));
             }finally{cloud.finish();}
         }
@@ -2113,6 +2380,7 @@ public class PlateNotes {
                 cloud.restore();
                 loadData();
                 Items.importLegacy();
+                Identity.mergeDuplicates();
                 Catalogue.backfill();
                 Catalogue.save();
                 cloud.commit();
@@ -2122,6 +2390,7 @@ public class PlateNotes {
                 throw new IllegalStateException("Set SUPABASE_JDBC_URL to run in cloud mode");
             loadData();
             Items.importLegacy();
+            Identity.mergeDuplicates();
             if(!demo) Catalogue.backfill();
             try{Catalogue.save();}catch(IOException ignored){}
         }

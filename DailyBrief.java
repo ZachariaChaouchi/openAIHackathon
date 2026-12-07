@@ -62,9 +62,12 @@ final class DailyBrief {
     private static Map<String,Map<String,String>> selections(List<PlateNotes.Dish> menu,String label){
         var groups=new LinkedHashMap<String,Map<String,String>>();
         var servings=new LinkedHashMap<String,Map<String,List<PlateNotes.Dish>>>();
-        for(var dish:menu)if(featuredDish(dish)&&!PlateNotes.Catalogue.fixture(dish.id()))
-            servings.computeIfAbsent(group(dish),key->new LinkedHashMap<>())
+        var stations=new HashMap<String,String>();
+        for(var dish:menu)if(featuredDish(dish)&&!PlateNotes.Catalogue.fixture(dish.id())){
+            String station=stations.computeIfAbsent(dish.id(),key->group(dish));
+            servings.computeIfAbsent(station,key->new LinkedHashMap<>())
                 .computeIfAbsent(dish.id(),key->new ArrayList<>()).add(dish);
+        }
         servings.forEach((station,items)->{
             var labels=new LinkedHashMap<String,String>();
             items.forEach((id,entries)->labels.put(id,entries.getFirst().name()+" — "+label));
@@ -144,9 +147,6 @@ final class DailyBrief {
         if(demo||menu.isEmpty()){body.append("<p>The daily summary needs a live menu and recent menu history.</p>");return;}
         load(today,yesterday);
         if(week.get(today.minusDays(1))==null){body.append("<p>Yesterday’s menu is unavailable for comparison.</p>");return;}
-        for(var entry:week.entrySet()) PlateNotes.Catalogue.note(entry.getValue(),entry.getKey().toString());
-        PlateNotes.Catalogue.note(menu,today.toString());
-        try{PlateNotes.Catalogue.save();}catch(java.io.IOException ignored){}
         String label=today.equals(LocalDate.now(PlateNotes.ZONE))?"Today":today.format(DateTimeFormatter.ofPattern("EEEE, MMMM d",Locale.US));
         body.append("<p>").append(label).append(" · ").append(week.size()).append(" of 7 previous menus checked</p>");
         for(String service:List.of("Breakfast","Lunch","Dinner")){
