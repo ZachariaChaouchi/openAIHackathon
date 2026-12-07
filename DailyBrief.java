@@ -8,6 +8,12 @@ final class DailyBrief {
     private static Instant retry=Instant.MIN;
     private static final Map<LocalDate,List<PlateNotes.Dish>> week=new TreeMap<>();
 
+    static void invalidate(){
+        date=null;
+        retry=Instant.MIN;
+        week.clear();
+    }
+
     private static void load(LocalDate today,List<PlateNotes.Dish> yesterday){
         if(!today.equals(date)){week.clear();date=today;retry=Instant.MIN;}
         if(!yesterday.isEmpty()) week.put(today.minusDays(1),yesterday);
