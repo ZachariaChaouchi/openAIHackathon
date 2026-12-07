@@ -459,6 +459,8 @@ public class PlateNotes {
         var query=fields(Objects.toString(x.getRequestURI().getRawQuery(),""));
         String search=query.getOrDefault("q","").strip();
         if(search.length()>120) search=search.substring(0,120);
+        String rawSection=query.getOrDefault("section","").strip();
+        String section=rawSection.length()>120?rawSection.substring(0,120):rawSection;
         int requestedPage=1;
         try{requestedPage=Math.max(1,Integer.parseInt(query.getOrDefault("page","1")));}
         catch(NumberFormatException ignored){}
@@ -477,7 +479,7 @@ public class PlateNotes {
             if("1".equals(form.get("partial"))){
                 json(x,200,ratingJson(ratingView(id,user,true)));return;
             }
-            x.getResponseHeaders().set("Location",databaseUrl(search,requestedPage));
+            x.getResponseHeaders().set("Location",databaseUrl(search,section,requestedPage));
             x.sendResponseHeaders(303,-1);x.close();return;
         }
 
@@ -488,25 +490,46 @@ public class PlateNotes {
                 entries.put(id,new Dish("",record.station,id,record.name));
         });
         for(Dish dish:dishes) entries.putIfAbsent(dish.id,dish);
+        var sectionsByDish=new HashMap<String,Set<String>>();
+        var sections=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for(Dish dish:entries.values()){
+            if(!safeId(dish.id)||dish.name.isBlank()) continue;
+            var available=databaseSections(dish);
+            sectionsByDish.put(dish.id,available);
+            sections.addAll(available);
+        }
         String match=Identity.nameKey(search);
         String matchedId=Identity.id(search);
-        var results=entries.values().stream().filter(d->safeId(d.id)&&!d.name.isBlank())
+        var results=entries.values().stream().filter(d->sectionsByDish.containsKey(d.id))
+            .filter(d->section.isEmpty()||sectionsByDish.get(d.id).contains(section))
             .filter(d->Identity.nameKey(d.name).contains(match)||d.id.toLowerCase(Locale.ROOT).contains(match)||d.id.equals(matchedId))
             .sorted(Comparator.comparing(Dish::name,String.CASE_INSENSITIVE_ORDER).thenComparing(Dish::id)).toList();
         int pageSize=24, pageCount=Math.max(1,(results.size()+pageSize-1)/pageSize);
         int page=Math.min(requestedPage,pageCount), from=(page-1)*pageSize;
-        String back=databaseUrl(search,page);
+        String back=databaseUrl(search,section,page);
         var body=navigation("/database","19");
         body.append("<h1>Database</h1><form class=database-search method=get action=/database role=search>")
-            .append("<label for=database-query>Search dishes</label><div><input type=search id=database-query name=q maxlength=120 value=\"")
-            .append(esc(search)).append("\" placeholder='Dish name or item ID'><button>Search</button></div></form>");
+            .append("<div class=database-search-field><label for=database-query>Search dishes</label>")
+            .append("<input type=search id=database-query name=q maxlength=120 value=\"")
+            .append(esc(search)).append("\" placeholder='Dish name or item ID'></div>")
+            .append("<div class=database-section-field><label for=database-section>Section</label>")
+            .append("<select id=database-section name=section onchange='this.form.requestSubmit()'><option value=\"\">All sections</option>");
+        for(String option:sections){
+            body.append("<option value=\"").append(esc(option)).append("\"");
+            if(option.equalsIgnoreCase(section)) body.append(" selected");
+            body.append(">").append(esc(option)).append("</option>");
+        }
+        body.append("</select></div><button>Search</button></form>");
         if(results.isEmpty()) body.append("<p>No dishes match your search.</p>");
         else{
             body.append("<p>").append(results.size()).append(results.size()==1?" dish":" dishes").append("</p><div class=database-grid>");
             for(Dish dish:results.subList(from,Math.min(from+pageSize,results.size()))){
                 startPlate(body,dish.id,user,reportDay);
                 body.append("<h3>").append(esc(dish.name)).append("</h3>");
-                if(!dish.station.isBlank()) body.append("<p class=item-meta>").append(esc(dish.station)).append("</p>");
+                var sources=sectionsByDish.get(dish.id);
+                String source=section.isEmpty()?String.join(" · ",sources)
+                    :sources.stream().filter(section::equalsIgnoreCase).findFirst().orElse("");
+                if(!source.isBlank()) body.append("<p class=item-meta>").append(esc(source)).append("</p>");
                 rateBox(body,dish.id,ratingView(dish.id,user,true),back);
                 body.append("<div class=plate-actions>");
                 photoForm(body,dish.id,back);
@@ -516,16 +539,32 @@ public class PlateNotes {
             body.append("</div>");
             if(pageCount>1){
                 body.append("<nav class=database-pages aria-label='Search result pages'>");
-                if(page>1) body.append("<a href='").append(esc(databaseUrl(search,page-1))).append("'>Previous</a>");
+                if(page>1) body.append("<a href='").append(esc(databaseUrl(search,section,page-1))).append("'>Previous</a>");
                 body.append("<span>Page ").append(page).append(" of ").append(pageCount).append("</span>");
-                if(page<pageCount) body.append("<a href='").append(esc(databaseUrl(search,page+1))).append("'>Next</a>");
+                if(page<pageCount) body.append("<a href='").append(esc(databaseUrl(search,section,page+1))).append("'>Next</a>");
                 body.append("</nav>");
             }
         }
         respond(x,200,layout+body+"</main>");
     }
-    static String databaseUrl(String search,int page){
-        return "/database?q="+enc(search)+"&page="+page;
+    static Set<String> databaseSections(Dish dish){
+        var sections=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        sections.add(menuStation(dish));
+        var item=Catalogue.get(dish.id);
+        if(item!=null){
+            sections.add(menuStation(item.station));
+            sections.addAll(item.sections);
+        }
+        var record=Items.records.get(dish.id);
+        if(record!=null){
+            sections.add(menuStation(record.station));
+            for(var serving:record.servings) sections.add(menuStation(serving.station));
+        }
+        sections.remove("");
+        return sections;
+    }
+    static String databaseUrl(String search,String section,int page){
+        return "/database?q="+enc(search)+(section.isEmpty()?"":"&section="+enc(section))+"&page="+page;
     }
     static void handlePage(HttpExchange x)throws Exception{
         String page=x.getRequestURI().getPath();
@@ -670,8 +709,9 @@ public class PlateNotes {
         }
         body.append("</nav>");
     }
-    static String menuStation(Dish dish){
-        return dish.station.equals("Good Food GF Sides") ? "Good Food Gluten Free" : dish.station.replaceFirst(" Sides$", "");
+    static String menuStation(Dish dish){return menuStation(dish.station);}
+    static String menuStation(String station){
+        return station.equals("Good Food GF Sides") ? "Good Food Gluten Free" : station.replaceFirst(" Sides$", "").strip();
     }
     static void renderMenuStations(StringBuilder body,List<Dish> visibleDishes){
         var menuStations=new LinkedHashMap<String,List<Dish>>();
@@ -1640,6 +1680,8 @@ public class PlateNotes {
                 var item=Catalogue.items.computeIfAbsent(to,key->new Catalogue.Item());
                 if(item.name.isBlank()) item.name=target.name;
                 if(item.station.isBlank()) item.station=oldCatalogue.station;
+                item.sections.addAll(oldCatalogue.sections);
+                if(!oldCatalogue.station.isBlank()) item.sections.add(menuStation(oldCatalogue.station));
                 if(item.image.equals("plate")) item.image=oldCatalogue.image;
                 item.seen.addAll(oldCatalogue.seen);
                 target.seen.addAll(oldCatalogue.seen);
@@ -2204,6 +2246,7 @@ public class PlateNotes {
         static final class Item {
             String name="", station="", image="plate";
             final Set<String> seen=new TreeSet<>();
+            final Set<String> sections=new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         }
         static final Map<String,Item> items=new LinkedHashMap<>();
         static Path file;
@@ -2221,6 +2264,7 @@ public class PlateNotes {
                     case "name" -> item.name=value;
                     case "station" -> item.station=value;
                     case "image" -> item.image=value;
+                    case "sections" -> {for(String section:value.split("\n")) if(!section.isBlank()) item.sections.add(section);}
                     case "seen" -> {for(String day:value.split(",")) if(!day.isBlank()) item.seen.add(day);}
                 }
             }
@@ -2232,6 +2276,9 @@ public class PlateNotes {
                 String image=artKind(dish.name);
                 if(!dish.name.equals(item.name)||!dish.station.equals(item.station)||!image.equals(item.image)) dirty=true;
                 item.name=dish.name;
+                if(!item.station.isBlank()&&item.sections.add(menuStation(item.station))) dirty=true;
+                String section=menuStation(dish);
+                if(!section.isBlank()&&item.sections.add(section)) dirty=true;
                 item.station=dish.station;
                 item.image=image;
                 if(day!=null&&!day.isBlank()&&item.seen.add(day)) dirty=true;
@@ -2271,6 +2318,7 @@ public class PlateNotes {
                 stored.setProperty(entry.getKey()+".name",item.name);
                 stored.setProperty(entry.getKey()+".station",item.station);
                 stored.setProperty(entry.getKey()+".image",item.image);
+                if(!item.sections.isEmpty()) stored.setProperty(entry.getKey()+".sections",String.join("\n",item.sections));
                 stored.setProperty(entry.getKey()+".seen",String.join(",",item.seen));
             }
             PlateNotes.save(stored,file);

@@ -1104,9 +1104,13 @@ dialog.report-dialog button.cancel { background:#fff; color:var(--ink); border:1
 .report-photo-grid input { min-width:1.2em; min-height:1.2em }
 .report-photo-grid label:has(input:checked) { outline:2px solid var(--red); outline-offset:-2px }
 .report-photos fieldset { margin:0 0 12px; padding:8px; border:1px solid var(--rule) }
-.database-search { max-width:620px; margin:0 0 20px }
-.database-search div { display:flex; gap:8px; align-items:center; margin-top:5px }
-.database-search input[type=search] { min-width:0; margin:0 }
+.database-search { display:flex; flex-wrap:wrap; align-items:flex-end; gap:10px; max-width:700px; margin:0 0 20px }
+.database-search-field { flex:2 1 220px }
+.database-section-field { flex:1 1 150px }
+.database-search label { display:block; margin:0 0 5px }
+.database-search input[type=search], .database-search select { box-sizing:border-box; width:100%; min-width:0; min-height:38px; margin:0 }
+.database-search select { padding:6px 8px; color:var(--ink); background:#fff; border:1px solid var(--rule); border-radius:4px; font:inherit }
+.database-search button { min-height:38px; margin:0 }
 .database-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr)); gap:10px }
 .database-grid .plate { background:#fffdf7; border:1px solid var(--rule); border-radius:10px }
 .database-grid .shot { height:120px }
