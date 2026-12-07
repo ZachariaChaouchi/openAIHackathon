@@ -361,19 +361,25 @@ public class PlateNotes {
     record RatingView(String stars,String mine){}
     record Part(String name,String filename,byte[] data){}
     static RatingView ratingView(String dishId,String user){
+        return ratingView(dishId,user,false);
+    }
+    static RatingView ratingView(String dishId,String user,boolean databaseVote){
         var scores=new IntSummaryStatistics();
         String mine="";
         for(Items.Review review:Items.reviewsOf(dishId)){
             if(review.rating.isEmpty()||review.rating.charAt(0)<'1'||review.rating.charAt(0)>'5') continue;
             scores.accept(review.rating.charAt(0)-'0');
-            if(review.user.equals(user)&&mine.isEmpty()) mine=String.valueOf(review.rating.charAt(0));
+            if(review.user.equals(user)&&mine.isEmpty()&&(!databaseVote||review.day.isEmpty()))
+                mine=String.valueOf(review.rating.charAt(0));
         }
         String stars=scores.getCount()==0?"No ratings yet":String.format(Locale.US,"★ %.1f · %d",scores.getAverage(),scores.getCount());
         return new RatingView(stars,mine);
     }
     static String jsonEsc(String s){return s.replace("\\","\\\\").replace("\"","\\\"").replace("\n","\\n").replace("\r","\\r");}
     static String ratingJson(String dishId,String user){
-        var view=ratingView(dishId,user);
+        return ratingJson(ratingView(dishId,user));
+    }
+    static String ratingJson(RatingView view){
         return "{\"stars\":\""+jsonEsc(view.stars)+"\",\"mine\":\""+jsonEsc(view.mine)+"\"}";
     }
     static Map<String,String> fields(String s){
@@ -382,29 +388,36 @@ public class PlateNotes {
         return map;
     }
     static String enc(String s){return URLEncoder.encode(s,StandardCharsets.UTF_8);}
-    static final List<String> pages=List.of("/","/menu","/ingredients");
-    static final List<String> labels=List.of("Home","Full menu","Ingredients");
+    static final List<String> pages=List.of("/","/menu","/ingredients","/database");
+    static final List<String> labels=List.of("Home","Full menu","Ingredients","Database");
     static final Map<String,String> halls=Map.of("19","Yahentamitsi","16","South Campus","51","251 North");
     static StringBuilder navigation(String page,String hall){return navigation(page,hall,"");}
     static StringBuilder navigation(String page,String hall,String keep){
         var body=new StringBuilder("<header><div class=mast><a href=/>Hungry Terps<span class=dot>.</span></a><span>COLLEGE PARK, MD</span></div></header><main>");
-        body.append("<form class=hall method=get>").append(keep);
-        body.append("<div class=hall-pick><label id=hall-label for=hall>Dining hall</label>");
-        body.append("<select id=hall name=hall onchange='this.form.submit()'>");
-        for(String id:List.of("19","16","51")) body.append("<option value='").append(id)
-            .append(id.equals(hall)?"' selected>":"'>").append(halls.get(id)).append("</option>");
-        body.append("</select><button type=button class=hall-trigger aria-haspopup=listbox aria-expanded=false aria-controls=hall-list aria-labelledby='hall-label hall-current'>");
-        body.append("<span class=hall-kicker aria-hidden=true>Dining hall</span><span id=hall-current class=hall-name>")
-            .append(esc(halls.get(hall))).append("</span><span class=hall-chevron aria-hidden=true></span></button>");
-        body.append("<ul id=hall-list class=hall-list role=listbox aria-labelledby=hall-label hidden>");
-        for(String id:List.of("19","16","51")){
-            body.append("<li role=option tabindex=-1 data-value='").append(id).append("'");
-            if(id.equals(hall)) body.append(" aria-selected=true");
-            body.append(">").append(esc(halls.get(id))).append("</li>");
+        if(!page.equals("/database")){
+            body.append("<form class=hall method=get>").append(keep);
+            body.append("<div class=hall-pick><label id=hall-label for=hall>Dining hall</label>");
+            body.append("<select id=hall name=hall onchange='this.form.submit()'>");
+            for(String id:List.of("19","16","51")) body.append("<option value='").append(id)
+                .append(id.equals(hall)?"' selected>":"'>").append(halls.get(id)).append("</option>");
+            body.append("</select><button type=button class=hall-trigger aria-haspopup=listbox aria-expanded=false aria-controls=hall-list aria-labelledby='hall-label hall-current'>");
+            body.append("<span class=hall-kicker aria-hidden=true>Dining hall</span><span id=hall-current class=hall-name>")
+                .append(esc(halls.get(hall))).append("</span><span class=hall-chevron aria-hidden=true></span></button>");
+            body.append("<ul id=hall-list class=hall-list role=listbox aria-labelledby=hall-label hidden>");
+            for(String id:List.of("19","16","51")){
+                body.append("<li role=option tabindex=-1 data-value='").append(id).append("'");
+                if(id.equals(hall)) body.append(" aria-selected=true");
+                body.append(">").append(esc(halls.get(id))).append("</li>");
+            }
+            body.append("</ul></div><noscript><button>Switch hall</button></noscript></form>");
         }
-        body.append("</ul></div><noscript><button>Switch hall</button></noscript></form><nav aria-label='Pages'>");
-        for(int i=0;i<pages.size();i++)body.append("<a ").append(page.equals(pages.get(i))?"class=active aria-current=page ":"")
-            .append("href='").append(esc(withDay(pages.get(i)+"?hall="+hall))).append("'>").append(labels.get(i)).append("</a>");
+        body.append("<nav aria-label='Pages'>");
+        for(int i=0;i<pages.size();i++){
+            String path=pages.get(i);
+            body.append("<a ").append(page.equals(path)?"class=active aria-current=page ":"")
+                .append("href='").append(esc(path.equals("/database")?path:withDay(path+"?hall="+hall)))
+                .append("'>").append(labels.get(i)).append("</a>");
+        }
         return body.append("</nav>");
     }
     static void handle(HttpExchange x)throws Exception{
@@ -422,10 +435,83 @@ public class PlateNotes {
         if(path.equals("/item-image")&&x.getRequestMethod().equals("POST")){savePhoto(x);return;}
         synchronized(PlateNotes.class){
             if(path.equals("/item-image")){serveImage(x);return;}
+            if(path.equals("/database")){databasePage(x);return;}
             if(path.equals("/catalogue")){Catalogue.serve(x);return;}
             if(path.equals("/item")){x.getResponseHeaders().set("Location","/menu");x.sendResponseHeaders(302,-1);x.close();return;}
             handlePage(x);
         }
+    }
+    static void databasePage(HttpExchange x)throws IOException{
+        String method=x.getRequestMethod();
+        if(!method.equals("GET")&&!method.equals("POST")){respond(x,405,"Method unavailable");return;}
+        if(demo||Catalogue.items.isEmpty()) refresh();
+        var query=fields(Objects.toString(x.getRequestURI().getRawQuery(),""));
+        String search=query.getOrDefault("q","").strip();
+        if(search.length()>120) search=search.substring(0,120);
+        int requestedPage=1;
+        try{requestedPage=Math.max(1,Integer.parseInt(query.getOrDefault("page","1")));}
+        catch(NumberFormatException ignored){}
+        String user=reviewer(x);
+        if(method.equals("POST")){
+            byte[] bytes=x.getRequestBody().readNBytes(8193);
+            if(bytes.length>8192){respond(x,413,"Review too long");return;}
+            var form=fields(new String(bytes,StandardCharsets.UTF_8));
+            String id=form.getOrDefault("dish",""), rating=form.getOrDefault("rating","");
+            if(!safeId(id)||!knownItem(id)||!rating.matches("[1-5]")){
+                respond(x,400,"Choose a saved dish and a rating from 1 to 5");return;
+            }
+            Items.addReview(id,"","Database","Database",user,rating,true);
+            if("1".equals(form.get("partial"))){
+                json(x,200,ratingJson(ratingView(id,user,true)));return;
+            }
+            x.getResponseHeaders().set("Location",databaseUrl(search,requestedPage));
+            x.sendResponseHeaders(303,-1);x.close();return;
+        }
+
+        var entries=new LinkedHashMap<String,Dish>();
+        Catalogue.items.forEach((id,item)->entries.put(id,new Dish("",item.station,id,item.name)));
+        Items.records.forEach((id,record)->{
+            if(record.custom||!entries.containsKey(id))
+                entries.put(id,new Dish("",record.station,id,record.name));
+        });
+        for(Dish dish:dishes) entries.putIfAbsent(dish.id,dish);
+        String match=search.toLowerCase(Locale.ROOT);
+        var results=entries.values().stream().filter(d->safeId(d.id)&&!d.name.isBlank())
+            .filter(d->d.name.toLowerCase(Locale.ROOT).contains(match)||d.id.toLowerCase(Locale.ROOT).contains(match))
+            .sorted(Comparator.comparing(Dish::name,String.CASE_INSENSITIVE_ORDER).thenComparing(Dish::id)).toList();
+        int pageSize=24, pageCount=Math.max(1,(results.size()+pageSize-1)/pageSize);
+        int page=Math.min(requestedPage,pageCount), from=(page-1)*pageSize;
+        String back=databaseUrl(search,page);
+        var body=navigation("/database","19");
+        body.append("<h1>Database</h1><form class=database-search method=get action=/database role=search>")
+            .append("<label for=database-query>Search dishes</label><div><input type=search id=database-query name=q maxlength=120 value=\"")
+            .append(esc(search)).append("\" placeholder='Dish name or item ID'><button>Search</button></div></form>");
+        if(results.isEmpty()) body.append("<p>No dishes match your search.</p>");
+        else{
+            body.append("<p>").append(results.size()).append(results.size()==1?" dish":" dishes").append("</p><div class=database-grid>");
+            for(Dish dish:results.subList(from,Math.min(from+pageSize,results.size()))){
+                body.append("<article class=plate>");
+                shot(body,dish.id,user,false);
+                body.append("<h3>").append(esc(dish.name)).append("</h3>");
+                if(!dish.station.isBlank()) body.append("<p class=item-meta>").append(esc(dish.station)).append("</p>");
+                rateBox(body,dish.id,ratingView(dish.id,user,true),back);
+                body.append("<div class=plate-actions>");
+                photoForm(body,dish.id,back);
+                body.append("</div></article>");
+            }
+            body.append("</div>");
+            if(pageCount>1){
+                body.append("<nav class=database-pages aria-label='Search result pages'>");
+                if(page>1) body.append("<a href='").append(esc(databaseUrl(search,page-1))).append("'>Previous</a>");
+                body.append("<span>Page ").append(page).append(" of ").append(pageCount).append("</span>");
+                if(page<pageCount) body.append("<a href='").append(esc(databaseUrl(search,page+1))).append("'>Next</a>");
+                body.append("</nav>");
+            }
+        }
+        respond(x,200,layout+body+"</main>");
+    }
+    static String databaseUrl(String search,int page){
+        return "/database?q="+enc(search)+"&page="+page;
     }
     static void handlePage(HttpExchange x)throws Exception{
         String page=x.getRequestURI().getPath();
@@ -614,7 +700,7 @@ public class PlateNotes {
         if(back==null||back.contains("\n")||back.contains("\r")||back.contains("\\")||back.contains(" ")) return "/menu";
         int q=back.indexOf('?');
         String path=q<0?back:back.substring(0,q);
-        if(path.equals("/")||path.equals("/menu")||path.equals("/ingredients")) return back;
+        if(pages.contains(path)) return back;
         return "/menu";
     }
     /** Card columns that fill a rectangle, preferring a short block with no empty cell. */
@@ -851,7 +937,8 @@ public class PlateNotes {
         return "published".equals(photos.getProperty(id+".status","published"));
     }
     static boolean knownItem(String id){
-        if(Items.isCustom(id)) return true;
+        var saved=Items.records.get(id);
+        if(saved!=null&&!saved.name.isBlank()) return true;
         if(Catalogue.get(id)!=null) return true;
         for(Dish d:dishes) if(d.id.equals(id)) return true;
         for(Dish d:previous) if(d.id.equals(id)) return true;
@@ -879,11 +966,16 @@ public class PlateNotes {
         body.append(Items.reportedMissing(id)?"<article class='plate is-not-served'>":"<article class=plate>");
     }
     static void shot(StringBuilder body,String id,String user){
+        shot(body,id,user,true);
+    }
+    static void shot(StringBuilder body,String id,String user,boolean servingStatus){
         var photos=Items.photosOf(id);
         int n=photos.size();
-        body.append("<div class=shot data-id=\"").append(esc(id)).append("\" data-index=0>");
+        body.append("<div class=shot data-id=\"").append(esc(id)).append("\" data-index=0");
+        if(n==0&&photoPublished(id)) body.append(" data-legacy='").append(imageSrc(id)).append("'");
+        body.append(">");
         body.append("<img loading=lazy decoding=async data-id=\"").append(esc(id)).append("\" src='").append(imageSrc(id)).append("' alt='' tabindex=0 role=button aria-label='View larger photo'>");
-        body.append("<span class=serving-overlay").append(Items.reportedMissing(id)?"":" hidden")
+        if(servingStatus) body.append("<span class=serving-overlay").append(Items.reportedMissing(id)?"":" hidden")
             .append(">not being served</span>");
         body.append("<button type=button class=prev aria-label='Previous photo'").append(n>1?"":" hidden").append(">‹</button>");
         body.append("<button type=button class=next aria-label='Next photo'").append(n>1?"":" hidden").append(">›</button>");
@@ -1313,14 +1405,31 @@ public class PlateNotes {
         if(!menuActionsAllowed()||!safeId(id)||!onSelectedMenu(id)){
             json(x,400,"{\"error\":\"Item unavailable on this menu\"}");return;
         }
+        boolean photoReport="images".equals(reason);
+        Set<String> selected=new LinkedHashSet<>();
+        if(photoReport){
+            String raw=form.getOrDefault("photos","");
+            if(!raw.isEmpty()) Collections.addAll(selected,raw.split(",",-1));
+            if(selected.isEmpty()||selected.stream().anyMatch(photo->!safeId(photo))){
+                json(x,400,"{\"error\":\"Select at least one photo to remove\"}");return;
+            }
+            var gallery=Items.photosOf(id);
+            boolean legacy=gallery.isEmpty()&&photoPublished(id)&&selected.equals(Set.of("legacy"));
+            if(!legacy&&!gallery.stream().map(Items.Photo::id).collect(java.util.stream.Collectors.toSet()).containsAll(selected)){
+                json(x,409,"{\"error\":\"The gallery changed. Refresh and choose photos again.\"}");return;
+            }
+        }
         try{
             if("clear".equals(reason)) Items.clearReport(id,user);
             else if(reason.matches("images|description|missing")) Items.saveReport(id,user,reason);
             else {json(x,400,"{\"error\":\"Unknown report\"}");return;}
-            if("images".equals(reason)) Items.clearPhotos(id);
+            if(photoReport){
+                for(String photo:selected) if(!photo.equals("legacy")) Items.removePhoto(id,photo);
+                mirrorCover(id);
+            }
         }
         catch(IOException e){json(x,500,"{\"error\":\"Could not save that report\"}");return;}
-        String gallery="images".equals(reason)?",\"photos\":[]":"";
+        String gallery=photoReport?","+galleryExtra(id,user)+",\"removed\":"+selected.size():"";
         json(x,200,"{\"ok\":true,\"report\":\""+reason+"\",\"notServed\":"+Items.reportedMissing(id)
             +gallery+"}");
     }
@@ -1615,14 +1724,6 @@ public class PlateNotes {
             if(path!=null) deleteDataFile(path);
             if(list.isEmpty()) photoMap.remove(itemId);
             return true;
-        }
-        static void clearPhotos(String id)throws IOException{
-            if(!safeId(id)) throw new IOException("photo");
-            Path itemDir=dir(id);
-            deleteTree(itemDir.resolve("photos"));
-            deleteDataFile(itemDir.resolve("photos.properties"));
-            photoMap.remove(id);
-            mirrorCover(id);
         }
         static boolean isCustom(String id){var rec=records.get(id);return rec!=null&&rec.custom;}
         static boolean customOnMenu(Rec rec){

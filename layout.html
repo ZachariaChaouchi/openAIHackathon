@@ -142,7 +142,7 @@ const remove=shot.querySelector('.remove-photo');
 const count=shot.querySelector('.photo-count');
 const n=items.length;
 if(!n){
-if(img)img.src=placeholder||('/item-image?id='+encodeURIComponent(shot.dataset.id||''));
+if(img)img.src=placeholder||shot.dataset.legacy||('/item-image?id='+encodeURIComponent(shot.dataset.id||''));
 shot.dataset.index='0';
 if(prev)prev.hidden=true;
 if(next)next.hidden=true;
@@ -163,6 +163,7 @@ if(count){count.hidden=!multi;count.textContent=(index+1)+' / '+n}
 function applyGallery(id,photos,index,placeholder){
 for(const shot of document.querySelectorAll('.shot')){
 if(shot.dataset.id!==id)continue;
+delete shot.dataset.legacy;
 const list=shot.querySelector('.frames');
 if(!list)continue;
 list.replaceChildren();
@@ -221,13 +222,24 @@ if(reportDialog)return reportDialog;
 reportDialog=document.createElement('dialog');
 reportDialog.className='report-dialog';
 reportDialog.setAttribute('aria-labelledby','report-title');
-reportDialog.innerHTML="<form method=dialog><h2 id=report-title>Report mistakes with this item</h2><p class=report-dish></p><div class=choices><button type=button class=choice value=images>images are wrong</button><button type=button class=choice value=description>item description is wrong</button><button type=button class=choice value=missing>Item isn't being served</button><button type=button class=cancel value=clear>cancel report</button></div><p class=report-error role=status></p></form>";
+reportDialog.innerHTML="<form method=dialog><h2 id=report-title>Report mistakes with this item</h2><p class=report-dish></p><div class=choices><button type=button class=choice value=images>images are wrong</button><button type=button class=choice value=description>item description is wrong</button><button type=button class=choice value=missing>Item isn't being served</button><button type=button class=cancel value=clear>cancel report</button></div><section class=report-photos hidden><fieldset><legend>Select photos to remove</legend><div class=report-photo-grid></div><p class=report-empty hidden>No photos to remove.</p></fieldset><div class=choices><button type=button class=remove-selected disabled>Remove selected photos</button><button type=button class=cancel data-photo-back>Back</button></div></section><p class=report-error role=status></p></form>";
 document.body.appendChild(reportDialog);
 reportDialog.addEventListener('click',e=>{
-const choice=e.target.closest?.('button.choice, button.cancel');
-if(choice){e.preventDefault();sendReport(choice.value);return}
+const choice=e.target.closest?.('button.choice, .choices button[value=clear]');
+if(choice){
+e.preventDefault();
+if(choice.value==='images')showReportPhotos();
+else sendReport(choice.value);
+return;
+}
+if(e.target.closest?.('[data-photo-back]')){showReportChoices();return}
+if(e.target.closest?.('.remove-selected')){
+sendReport('images',selectedReportPhotos());
+return;
+}
 if(e.target===reportDialog)reportDialog.close();
 });
+reportDialog.addEventListener('change',updateReportPhotoSelection);
 return reportDialog;
 }
 function openReport(button){
@@ -235,9 +247,47 @@ const box=ensureReportDialog();
 reportTarget=button;
 const name=button.closest('article')?.querySelector('h3')?.textContent?.trim()||'this item';
 box.querySelector('.report-dish').textContent=name;
-box.querySelector('.report-error').textContent='';
 if(!box.open)box.showModal();
-box.querySelector('button.choice')?.focus();
+showReportChoices();
+}
+function showReportChoices(){
+reportDialog.querySelector('form > .choices').hidden=false;
+reportDialog.querySelector('.report-photos').hidden=true;
+reportDialog.querySelector('.report-error').textContent='';
+reportDialog.querySelector('button.choice')?.focus();
+}
+function selectedReportPhotos(){
+return [...reportDialog.querySelectorAll('input[name=report-photo]:checked')].map(input=>input.value);
+}
+function updateReportPhotoSelection(){
+reportDialog.querySelector('.remove-selected').disabled=selectedReportPhotos().length===0;
+}
+function showReportPhotos(){
+const shot=reportTarget.closest('article.plate').querySelector('.shot');
+const photos=shotFrames(shot).map(frame=>({id:frame.dataset.photo,src:frame.dataset.src}));
+if(!photos.length&&shot.dataset.legacy)photos.push({id:'legacy',src:shot.dataset.legacy});
+const grid=reportDialog.querySelector('.report-photo-grid');
+grid.replaceChildren();
+for(const [index,photo] of photos.entries()){
+const label=document.createElement('label');
+const input=document.createElement('input');
+input.type='checkbox';
+input.name='report-photo';
+input.value=photo.id;
+const image=document.createElement('img');
+image.src=photo.src;
+image.alt='';
+const caption=document.createElement('span');
+caption.textContent='Photo '+(index+1);
+label.append(input,image,caption);
+grid.append(label);
+}
+reportDialog.querySelector('form > .choices').hidden=true;
+reportDialog.querySelector('.report-photos').hidden=false;
+reportDialog.querySelector('.report-empty').hidden=photos.length>0;
+reportDialog.querySelector('.report-error').textContent='';
+updateReportPhotoSelection();
+(grid.querySelector('input')||reportDialog.querySelector('[data-photo-back]')).focus();
 }
 function reviewNote(id,text){
 for(const button of document.querySelectorAll('button.report')){
@@ -253,7 +303,7 @@ button.after(note);
 if(note)note.textContent=text;
 }
 }
-async function sendReport(reason){
+async function sendReport(reason,photos=[]){
 const button=reportTarget;
 if(!button||button.dataset.saving==='1'||!reportDialog)return;
 button.dataset.saving='1';
@@ -263,6 +313,7 @@ try{
 const data=new URLSearchParams();
 data.set('report',reason);
 data.set('id',button.dataset.id||'');
+if(reason==='images')data.set('photos',photos.join(','));
 const res=await fetch(location.pathname+location.search,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded',Accept:'application/json'},body:data});
 const info=await res.json().catch(()=>({}));
 if(!res.ok)throw new Error(info.error||'Could not save that report');
@@ -277,7 +328,7 @@ if(overlay)overlay.hidden=info.notServed!==true;
 let text=reason==='clear'?'':'Reported: '+(reportLabels[reason]||'saved');
 if(reason==='images'){
 applyGallery(id,info.photos,0,'/item-image?id='+encodeURIComponent(id)+'&cleared='+Date.now());
-text='All photos removed.';
+text=info.removed===1?'Photo removed.':'Selected photos removed.';
 }
 reviewNote(id,text);
 reportDialog.close();
@@ -286,6 +337,7 @@ const error=reportDialog.querySelector('.report-error');
 if(error)error.textContent=err.message||'Could not save that report';
 }finally{
 controls.forEach(control=>control.disabled=false);
+updateReportPhotoSelection();
 delete button.dataset.saving;
 }
 }
@@ -1046,6 +1098,19 @@ dialog.report-dialog .choices { display:flex; flex-direction:column; gap:8px }
 dialog.report-dialog button { width:100%; margin:0; padding:10px 12px; text-align:left; font-size:16px }
 dialog.report-dialog button.choice { background:#fff; color:var(--ink); border:1px solid #ccc6bf }
 dialog.report-dialog button.cancel { background:#fff; color:var(--ink); border:1px solid #ccc6bf }
+.report-photo-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:8px; max-height:45vh; overflow:auto; padding:2px }
+.report-photo-grid label { display:grid; grid-template-columns:auto 1fr; align-items:center; gap:4px 8px; padding:6px; border:1px solid var(--rule); border-radius:4px; cursor:pointer }
+.report-photo-grid img { grid-column:1 / -1; grid-row:1; width:100%; aspect-ratio:4/3; object-fit:cover; border-radius:3px }
+.report-photo-grid input { min-width:1.2em; min-height:1.2em }
+.report-photo-grid label:has(input:checked) { outline:2px solid var(--red); outline-offset:-2px }
+.report-photos fieldset { margin:0 0 12px; padding:8px; border:1px solid var(--rule) }
+.database-search { max-width:620px; margin:0 0 20px }
+.database-search div { display:flex; gap:8px; align-items:center; margin-top:5px }
+.database-search input[type=search] { min-width:0; margin:0 }
+.database-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr)); gap:10px }
+.database-grid .plate { background:#fffdf7; border:1px solid var(--rule); border-radius:10px }
+.database-grid .shot { height:120px }
+.database-pages { margin-top:18px; align-items:center }
 dialog.report-dialog .report-error { margin:10px 0 0; color:var(--red); font-size:14px }
 dialog.report-dialog .report-error:empty { display:none }
 dialog.report-dialog button:disabled { opacity:.65; cursor:wait }
