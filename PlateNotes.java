@@ -451,11 +451,13 @@ public class PlateNotes {
         int requestedPage=1;
         try{requestedPage=Math.max(1,Integer.parseInt(query.getOrDefault("page","1")));}
         catch(NumberFormatException ignored){}
+        String reportDay=LocalDate.now(ZONE).toString();
         String user=reviewer(x);
         if(method.equals("POST")){
             byte[] bytes=x.getRequestBody().readNBytes(8193);
             if(bytes.length>8192){respond(x,413,"Review too long");return;}
             var form=fields(new String(bytes,StandardCharsets.UTF_8));
+            if(form.containsKey("report")){saveReport(x,form,user,true,reportDay);return;}
             String id=form.getOrDefault("dish",""), rating=form.getOrDefault("rating","");
             if(!safeId(id)||!knownItem(id)||!rating.matches("[1-5]")){
                 respond(x,400,"Choose a saved dish and a rating from 1 to 5");return;
@@ -490,13 +492,13 @@ public class PlateNotes {
         else{
             body.append("<p>").append(results.size()).append(results.size()==1?" dish":" dishes").append("</p><div class=database-grid>");
             for(Dish dish:results.subList(from,Math.min(from+pageSize,results.size()))){
-                body.append("<article class=plate>");
-                shot(body,dish.id,user,false);
+                startPlate(body,dish.id,user,reportDay);
                 body.append("<h3>").append(esc(dish.name)).append("</h3>");
                 if(!dish.station.isBlank()) body.append("<p class=item-meta>").append(esc(dish.station)).append("</p>");
                 rateBox(body,dish.id,ratingView(dish.id,user,true),back);
                 body.append("<div class=plate-actions>");
                 photoForm(body,dish.id,back);
+                reportButton(body,dish.id);
                 body.append("</div></article>");
             }
             body.append("</div>");
@@ -558,7 +560,7 @@ public class PlateNotes {
                 if(!menuActionsAllowed()){respond(x,400,"You can add items on today's menu or a past menu");return;}
                 addMenuItem(x,form,user);return;
             }
-            if(!form.getOrDefault("report","").isEmpty()){saveReport(x,form,user);return;}
+            if(!form.getOrDefault("report","").isEmpty()){saveReport(x,form,user,false,date);return;}
             if("1".equals(form.getOrDefault("here",""))){markHere(x,form,user);return;}
             if("1".equals(form.getOrDefault("removeitem",""))){
                 if(!menuActionsAllowed()){respond(x,400,"You can remove items from today's menu or a past menu");return;}
@@ -793,14 +795,13 @@ public class PlateNotes {
         var item=Catalogue.get(dish.id);
         String name=Items.isCustom(dish.id)?dish.name:item!=null&&!item.name.isBlank()?item.name:dish.name;
         var view=ratingView(dish.id,user);
-        startPlate(body,dish.id);
-        shot(body,dish.id,user);
+        startPlate(body,dish.id,user,date);
         body.append("<h3>").append(esc(name)).append("</h3>");
         if(!meta.isBlank()) body.append("<p class=item-meta>").append(esc(meta)).append("</p>");
         rateBox(body,key(dish),view,back);
         body.append("<div class=plate-actions>");
         photoForm(body,dish.id,back);
-        hereButton(body,dish.id,user);
+        if(menuActionsAllowed()) reportButton(body,dish.id);
         if(menuActionsAllowed()&&Items.ownsCustom(dish.id,user)){
             body.append("<details><summary>Edit item</summary><form method=post action=\"").append(esc(back))
                 .append("\"><input type=hidden name=edititem value=1><input type=hidden name=id value=\"")
@@ -821,14 +822,13 @@ public class PlateNotes {
     static void comboCard(StringBuilder body,String title,String meta,String imageId,String user,String back){
         String service=service(meta);
         var view=ratingView(imageId,user);
-        startPlate(body,imageId);
-        shot(body,imageId,user);
+        startPlate(body,imageId,user,date);
         body.append("<h3>").append(esc(title)).append("</h3>");
         if(!meta.isBlank()) body.append("<p class=item-meta>").append(esc(meta)).append("</p>");
         rateBox(body,date+"|"+service+"|Chef's Corner|"+imageId,view,back);
         body.append("<div class=plate-actions>");
         photoForm(body,imageId,back);
-        hereButton(body,imageId,user);
+        if(menuActionsAllowed()) reportButton(body,imageId);
         body.append("</div></article>");
     }
     static void renderPlates(StringBuilder body,List<Dish> visible,String user,String back,String service){
@@ -962,20 +962,19 @@ public class PlateNotes {
     }
     static String imageSrc(String id){return pictureUrl(id).replace("&","&amp;");}
     static String imageSrc(String id,String photo){return pictureUrl(id,photo).replace("&","&amp;");}
-    static void startPlate(StringBuilder body,String id){
-        body.append(Items.reportedMissing(id)?"<article class='plate is-not-served'>":"<article class=plate>");
+    static void startPlate(StringBuilder body,String id,String user,String reportDay){
+        boolean notServed=Items.reportedMissing(id,reportDay);
+        body.append(notServed?"<article class='plate is-not-served'>":"<article class=plate>");
+        shot(body,id,user,notServed);
     }
-    static void shot(StringBuilder body,String id,String user){
-        shot(body,id,user,true);
-    }
-    static void shot(StringBuilder body,String id,String user,boolean servingStatus){
+    static void shot(StringBuilder body,String id,String user,boolean notServed){
         var photos=Items.photosOf(id);
         int n=photos.size();
         body.append("<div class=shot data-id=\"").append(esc(id)).append("\" data-index=0");
         if(n==0&&photoPublished(id)) body.append(" data-legacy='").append(imageSrc(id)).append("'");
         body.append(">");
         body.append("<img loading=lazy decoding=async data-id=\"").append(esc(id)).append("\" src='").append(imageSrc(id)).append("' alt='' tabindex=0 role=button aria-label='View larger photo'>");
-        if(servingStatus) body.append("<span class=serving-overlay").append(Items.reportedMissing(id)?"":" hidden")
+        body.append("<span class=serving-overlay").append(notServed?"":" hidden")
             .append(">not being served</span>");
         body.append("<button type=button class=prev aria-label='Previous photo'").append(n>1?"":" hidden").append(">‹</button>");
         body.append("<button type=button class=next aria-label='Next photo'").append(n>1?"":" hidden").append(">›</button>");
@@ -986,8 +985,7 @@ public class PlateNotes {
             .append(imageSrc(id,photo.id)).append("' data-mine='").append(photo.user.equals(user)?"1":"0").append("'></li>");
         body.append("</ol></div>");
     }
-    static void hereButton(StringBuilder body,String id,String user){
-        if(!menuActionsAllowed()) return;
+    static void reportButton(StringBuilder body,String id){
         body.append("<button type=button class=report data-id=\"").append(esc(id)).append("\" aria-haspopup=dialog>Report</button>");
     }
     static void stationHeading(StringBuilder body,String station,String service,String back){
@@ -1399,10 +1397,10 @@ public class PlateNotes {
         x.sendResponseHeaders(303,-1);
         x.close();
     }
-    static void saveReport(HttpExchange x,Map<String,String> form,String user)throws IOException{
+    static void saveReport(HttpExchange x,Map<String,String> form,String user,boolean database,String reportDay)throws IOException{
         String id=form.getOrDefault("id","");
         String reason=form.getOrDefault("report","");
-        if(!menuActionsAllowed()||!safeId(id)||!onSelectedMenu(id)){
+        if(!safeId(id)||(database?!knownItem(id):!menuActionsAllowed()||!onSelectedMenu(id))){
             json(x,400,"{\"error\":\"Item unavailable on this menu\"}");return;
         }
         boolean photoReport="images".equals(reason);
@@ -1420,8 +1418,8 @@ public class PlateNotes {
             }
         }
         try{
-            if("clear".equals(reason)) Items.clearReport(id,user);
-            else if(reason.matches("images|description|missing")) Items.saveReport(id,user,reason);
+            if("clear".equals(reason)) Items.clearReport(id,user,reportDay);
+            else if(reason.matches("images|description|missing")) Items.saveReport(id,user,reason,reportDay);
             else {json(x,400,"{\"error\":\"Unknown report\"}");return;}
             if(photoReport){
                 for(String photo:selected) if(!photo.equals("legacy")) Items.removePhoto(id,photo);
@@ -1430,7 +1428,7 @@ public class PlateNotes {
         }
         catch(IOException e){json(x,500,"{\"error\":\"Could not save that report\"}");return;}
         String gallery=photoReport?","+galleryExtra(id,user)+",\"removed\":"+selected.size():"";
-        json(x,200,"{\"ok\":true,\"report\":\""+reason+"\",\"notServed\":"+Items.reportedMissing(id)
+        json(x,200,"{\"ok\":true,\"report\":\""+reason+"\",\"notServed\":"+Items.reportedMissing(id,reportDay)
             +gallery+"}");
     }
     static void markHere(HttpExchange x,Map<String,String> form,String user)throws IOException{
@@ -1807,26 +1805,26 @@ public class PlateNotes {
         static boolean hereMine(String id,String user){
             return user!=null&&hereMap.getOrDefault(id,Set.of()).contains(date+"|"+user);
         }
-        static boolean reportedMissing(String id){
+        static boolean reportedMissing(String id,String reportDay){
             var reports=reportMap.get(id);
             if(reports==null) return false;
-            String prefix=date+"|";
+            String prefix=reportDay+"|";
             return reports.stringPropertyNames().stream()
                 .anyMatch(key->key.startsWith(prefix)&&"missing".equals(reports.getProperty(key)));
         }
-        static void saveReport(String id,String user,String reason)throws IOException{
+        static void saveReport(String id,String user,String reason,String reportDay)throws IOException{
             ensureMeta(id);
             Files.createDirectories(dir(id));
             Path file=dir(id).resolve("reports.properties");
             var stored=read(file);
-            if(reason.equals(stored.setProperty(date+"|"+user,reason))) return;
+            if(reason.equals(stored.setProperty(reportDay+"|"+user,reason))) return;
             PlateNotes.save(stored,file);
             reportMap.put(id,stored);
         }
-        static void clearReport(String id,String user)throws IOException{
+        static void clearReport(String id,String user,String reportDay)throws IOException{
             Path path=dir(id).resolve("reports.properties");
             var stored=read(path);
-            if(stored.remove(date+"|"+user)==null) return;
+            if(stored.remove(reportDay+"|"+user)==null) return;
             if(stored.isEmpty()){
                 deleteDataFile(path);
                 reportMap.remove(id);
